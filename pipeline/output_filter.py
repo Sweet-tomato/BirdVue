@@ -2,22 +2,25 @@
 
 Rules (configured under ``outputFilter`` in pipeline_config.json):
 - ``person_present``: the report flags a person in frame; the whole event is
-  dropped regardless of the species result (privacy / maintenance scenes).
+  dropped regardless of the species result.
 - ``non_bird_name``: the returned name is a non-bird animal label (squirrel,
   snake, rat, thief, ...) and it does not resolve to an AviList bird, so real
   birds such as "Squirrel Cuckoo" are kept.
+- ``low_confidence_unknown``: ``Unknown`` / ``Unknown Bird`` result with
+  confidence below ``unknownConfidenceThreshold``; ``No Bird`` stays exempt.
 - ``low_confidence_species``: species-level result with confidence below
   ``lowConfidenceSpeciesThreshold``.
 - ``high_confidence_genus``: ``Uncertain <Genus> species`` result with
   confidence at or above ``highConfidenceGenusThreshold``.
-
-``Unknown`` / ``No Bird`` names are not filtered by the confidence rules.
+- ``no_bird_frames``: the detector gate skipped the VLM call and the event
+  should not be returned.
 """
 from __future__ import annotations
 
 import re
 
 GENERIC_NAMES = {"", "Unknown", "Unknown Bird", "No Bird"}
+UNKNOWN_NAMES = {"Unknown", "Unknown Bird"}
 
 DEFAULT_NON_BIRD_TERMS = [
     "squirrel", "snake", "rat", "mouse", "raccoon", "opossum", "thief",
@@ -65,18 +68,31 @@ def dirty_result_reasons(result, settings, resolver=None):
         return [{"rule": "no_bird_frames"}]
     report = (result or {}).get("report") or {}
     name = str(report.get("name") or "").strip()
+    confidence = report.get("confidence")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        confidence = None
+    else:
+        confidence = float(confidence)
     if bool(settings.get("dropPersonAlways", True)) and report.get("person") is True:
         return [{"rule": "person_present", "name": name}]
     if name not in GENERIC_NAMES and _name_has_non_bird_term(name, settings):
         resolve = resolver or _default_resolver
         if resolve(name) is None:
             return [{"rule": "non_bird_name", "name": name}]
+    if name in UNKNOWN_NAMES:
+        threshold = float(settings.get("unknownConfidenceThreshold", 0.5))
+        if confidence is not None and confidence < threshold:
+            return [{
+                "rule": "low_confidence_unknown",
+                "name": name,
+                "confidence": round(confidence, 4),
+                "threshold": threshold,
+            }]
+        return []
     if name in GENERIC_NAMES:
         return []
-    confidence = report.get("confidence")
-    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+    if confidence is None:
         return []
-    confidence = float(confidence)
     if name.startswith("Uncertain ") and name.endswith(" species"):
         threshold = float(settings.get("highConfidenceGenusThreshold", 0.5))
         if confidence >= threshold:

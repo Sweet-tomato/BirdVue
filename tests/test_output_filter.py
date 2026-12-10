@@ -95,6 +95,16 @@ class OutputFilterTests(unittest.TestCase):
         )
         other = {"report": {"name": "No Bird", "confidence": 0.95}, "meta": {"decisionSource": "doubao_risk_review"}}
         self.assertEqual(dirty_result_reasons(other, settings), [])
+    def test_low_confidence_unknown_dropped(self):
+        reasons = dirty_result_reasons(result("Unknown Bird", 0.25), SETTINGS, resolver)
+        self.assertEqual([item["rule"] for item in reasons], ["low_confidence_unknown"])
+        reasons = dirty_result_reasons(result("Unknown", 0.0), SETTINGS, resolver)
+        self.assertEqual([item["rule"] for item in reasons], ["low_confidence_unknown"])
+
+    def test_confident_unknown_and_no_bird_kept(self):
+        self.assertEqual(dirty_result_reasons(result("Unknown Bird", 0.9), SETTINGS, resolver), [])
+        self.assertEqual(dirty_result_reasons(result("No Bird", 0.1), SETTINGS, resolver), [])
+
     def test_bird_names_with_animal_words_kept(self):
         for name in AVILIST_BIRDS:
             self.assertEqual(dirty_result_reasons(result(name, 0.9), SETTINGS, resolver), [], name)

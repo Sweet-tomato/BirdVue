@@ -3,6 +3,16 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 Unknown Bird 低置信度也丢弃
+
+背景：`Unknown Bird` 结果 confidence 0.25 仍会传回服务端；它被通用名规则豁免，不在原来的低置信度过滤范围内。
+
+改动：
+
+- `pipeline/output_filter.py` 新增 `low_confidence_unknown`：`Unknown` / `Unknown Bird` 且 confidence < `unknownConfidenceThreshold` 时丢弃；`No Bird` 保持豁免。
+- `config/pipeline_config.json` 新增 `outputFilter.unknownConfidenceThreshold=0.5`；`API.md` 规则表补一行。
+- 新增 2 个单测，全套 133 个单测通过。
+
 ## 2026-12-10 修复 local_direct 置信度恒为 0.0
 
 背景：重跑报告里 `local_direct` 的物种结果 confidence 全是 0.0，被新加的 `low_confidence_species` 规则误判为脏数据丢弃。
