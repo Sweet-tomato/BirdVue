@@ -84,7 +84,8 @@
     "proposalOverrideMinEvidence": 3,
     "proposalOverrideConfidenceCap": 0.4,
     "proposalGeoBypassMinEvidence": 3,
-    "note": "Single call per event. When the review model is confident and the visible evidence contradicts every supplied candidate, it may name one species outside the shortlist (outsideCandidates); the program resolves that name against AviList and only then returns it, with confidence capped at proposalConfidenceCap. With proposalOverrideCandidate the proposal may also replace a first-pass candidate when it names that candidate's rank as contradicted, carries at least proposalOverrideMinEvidence visible evidence, and shares the candidate's family; confidence is then capped at proposalOverrideConfidenceCap. When the hard geographic filter restricted the candidate pool, the model still sees the device coordinates and may bypass the filter with a non-local species if it provides at least proposalGeoBypassMinEvidence visible evidence; the decision is audited as geoFilterBypassed. Candidate-pool escapes and API contract are otherwise unchanged."
+    "proposalMaximumBioCLIPRank": 10,
+    "note": "Single call per event. When the review model is confident and the visible evidence contradicts every supplied candidate, it may name one species outside the shortlist (outsideCandidates); the program resolves that name against AviList and only then returns it, with confidence capped at proposalConfidenceCap. The proposed species must fall inside the local BioCLIP Top proposalMaximumBioCLIPRank (10); rank is looked up in the open-set candidate pool and proposals outside it are rejected with proposal_outside_bioclip_top_rank. With proposalOverrideCandidate the proposal may also replace a first-pass candidate when it names that candidate's rank as contradicted, carries at least proposalOverrideMinEvidence visible evidence, and shares the candidate's family; confidence is then capped at proposalOverrideConfidenceCap. When the hard geographic filter restricted the candidate pool, the model still sees the device coordinates and may bypass the filter with a non-local species if it provides at least proposalGeoBypassMinEvidence visible evidence; the decision is audited as geoFilterBypassed. Candidate-pool escapes and API contract are otherwise unchanged."
   },
   "experimentalClassifierHead": {
     "enabled": false,
@@ -94,6 +95,14 @@
     "candidateFusion": "score_mean",
     "sendAllFramesToVlm": true,
     "note": "Three consecutive frames of one camera event; candidates fused by score_mean, all three images sent to Doubao."
+  },
+  "visualConsensusGuard": {
+    "enabled": false,
+    "fallbackLevel": "genus",
+    "requirePrototypeAgreement": false,
+    "requireOriginalFocusAgreement": false,
+    "minimumVisualVotes": 2,
+    "note": "When the VLM names a species that conflicts with at least two agreeing local visual branches (global BioCLIP, original view, focus view), downgrade to genus. Prototype gallery is disabled in deployment, so no prototype vote is required. Validated open-set escapes are exempt."
   },
   "audio": {
     "enabled": true,

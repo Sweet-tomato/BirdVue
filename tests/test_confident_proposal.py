@@ -39,6 +39,7 @@ REPORT = {
     "name": "Great Myna",
     "alias": "",
     "confidence": 0.92,
+    "qualityScore": 95,
 }
 
 JUNGLE = {
@@ -186,6 +187,65 @@ class ConfidentProposalTests(unittest.TestCase):
         self.assertFalse(status["approved"])
         self.assertIn(
             "insufficient_visible_feature_evidence",
+            [item["reason"] for item in status["rejections"]],
+        )
+
+
+class ProposalRankGateTests(unittest.TestCase):
+    """B proposals must sit inside the local BioCLIP top-N rank."""
+
+    @staticmethod
+    def _entry(name):
+        from bird_cli import resolve_species_entry
+
+        entry = resolve_species_entry(name)
+        if entry is None:
+            raise unittest.SkipTest(f"{name} not in AviList registry")
+        return entry
+
+    def _status(self, rank_map):
+        rep = dict(REPORT, canIdentify=False, categories="Unknown", name="Unknown Bird", confidence=0.3)
+        proposal = {
+            "scientificName": "Chloebia gouldiae",
+            "commonName": "Gouldian Finch",
+            "observedFeatureEvidence": ["red face", "blue nape", "green back"],
+            "contradictedCandidateRanks": [1, 2],
+        }
+        rev = review("reject_all", None, proposal)
+        settings = dict(SETTINGS, proposalMaximumBioCLIPRank=10)
+        return doubao_report.accept_confident_proposal(
+            rep,
+            rev,
+            SLOTS,
+            95,
+            settings,
+            proposal_maximum_rank=10,
+            bioclip_rank_by_id=rank_map,
+        )
+
+    @needs_registry
+    def test_rank_inside_limit_approved(self):
+        entry = self._entry("Chloebia gouldiae")
+        status = self._status({entry["stableId"]: 8})
+        self.assertTrue(status["approved"], status)
+        self.assertEqual(status["acceptedCandidate"]["bioCLIPRank"], 8)
+
+    @needs_registry
+    def test_rank_outside_limit_rejected(self):
+        entry = self._entry("Chloebia gouldiae")
+        status = self._status({entry["stableId"]: 12})
+        self.assertFalse(status["approved"])
+        self.assertIn(
+            "proposal_outside_bioclip_top_rank",
+            [item["reason"] for item in status["rejections"]],
+        )
+
+    @needs_registry
+    def test_unknown_rank_rejected(self):
+        status = self._status({})
+        self.assertFalse(status["approved"])
+        self.assertIn(
+            "proposal_outside_bioclip_top_rank",
             [item["reason"] for item in status["rejections"]],
         )
 

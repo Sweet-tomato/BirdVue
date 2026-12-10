@@ -153,12 +153,14 @@ def _final_result(output: dict[str, Any], *, request_id: str,
             "reviewTrigger": meta.get("reviewTrigger"),
             "latencyMs": latency_ms,
             "qualityScore": report.get("qualityScore"),
+            "localQualityScore": doubao.get("localQualityScore"),
             "sceneRoute": (local.get("sceneRouter") or {}).get("route"),
             "top5": _top5_names(local),
             "review": {
                 "decision": review.get("decision"),
                 "candidateRank": review.get("candidateRank"),
                 "confidence": review.get("confidence"),
+                "notes": review.get("notes"),
             },
             "traits": doubao.get("candidateTraits"),
             "geographicPrior": _geographic_summary(local.get("geographicPrior")),
@@ -247,9 +249,12 @@ def _select_best_frame(paths: list[Path], request_id: str,
     sharpness = [round(_frame_sharpness(path), 1) for path in paths]
     detected = [item for item in detection if item.get("box")]
     if detected:
+        # 主帧优先级 = 检测分 × 框面积，让"完整清晰的大鸟"胜过"边缘高分小鸟"。
+        # 不用 (score, area) 元组：score 优先会让只露半张脸但分数高的边缘鸟当主帧。
+        # 不用 score×sqrt(area)：开方压缩面积差异，小目标的劣势被弱化，仍会选错。
         best = max(
             detected,
-            key=lambda item: (float(item.get("score") or 0), float(item.get("area") or 0)),
+            key=lambda item: float(item.get("score") or 0) * float(item.get("area") or 0),
         )
         best_index = int(best.get("index") or 0)
         reason = "detection"

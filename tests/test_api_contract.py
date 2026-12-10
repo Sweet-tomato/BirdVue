@@ -51,8 +51,9 @@ class FinalResultEnvelopeTest(unittest.TestCase):
                 "frameCount", "latencyMs", "canIdentify", "bird",
                 "scientificName", "commonName", "confidence", "report", "meta"]
     META_KEYS = ["decisionSource", "reviewMode", "reviewTrigger", "latencyMs",
-                 "qualityScore", "sceneRoute", "top5", "review", "traits",
-                 "geographicPrior", "knowledgeGraph", "usage", "vlmStatus", "error"]
+                 "qualityScore", "localQualityScore", "sceneRoute", "top5",
+                 "review", "traits", "geographicPrior", "knowledgeGraph",
+                 "usage", "vlmStatus", "error"]
 
     def build(self):
         report = {key: key for key in REQUIRED_FIELDS}

@@ -3,6 +3,20 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 B 提案限制本地 BioCLIP Top10
+
+背景：B 通路（豆包自报 `outsideCandidates`）此前可提任意 AviList 物种，容易被屏幕翻拍、幻视或相似种带偏。要求：B 提案物种必须落在本地 BioCLIP 前 10 名才可通过。
+
+改动：
+
+- `config/pipeline_config.json`：新增 `openSetEscape.proposalMaximumBioCLIPRank=10`（0 表示关闭限制）。
+- `pipeline/doubao_report.py`：
+  - `open_set_escape_settings` 解析并校验 `proposalMaximumBioCLIPRank`（0–100）。
+  - `accept_confident_proposal` 新增 `proposal_maximum_rank` / `bioclip_rank_by_id`；解析出的物种在本地 `openSetCandidatePool` 中的 rank 超过上限（或不在池内）时，以 `proposal_outside_bioclip_top_rank` 拒绝，拒绝记录带 `bioCLIPRank`。
+  - `create_boss_report` 从 `local_result.globalBioCLIP.openSetCandidatePool` 构建 stableId→rank 映射并传入；采纳后 `review.openSetProposal` 与 `acceptedCandidate` 记录 `bioCLIPRank`。
+- `API.md`：补充提案 rank 门槛说明。
+- 测试：新增 3 个 rank 门禁用例；修正 `test_confident_proposal` 的报告质量分夹具与 `test_api_contract` 的 `META_KEYS`（`localQualityScore`，对齐运行中的 API 字段），全套 101 个单测通过。
+
 ## 2026-11-25 设备经纬度多格式兼容
 
 背景：现场设备上报的坐标不在顶层 `location`，实际出现在两处：`gpsFence`（`{"latitude":22.58303269793829,"longitude":113.9343140112498,"radius":50}`）和 `attachment`（`{"moonphase":"FULL_MOON","batteryPower":71,"latitude":"22.5828","longitude":"113.93482","timestamp":1795491998414}`），值是数字/字符串/JSON 字符串混杂，导致地理硬过滤一直拿不到坐标、中性回退。

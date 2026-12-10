@@ -924,11 +924,24 @@ def uncertain_report(local_result, reason):
         report["name"] = "Unknown Bird"
         report["bird"] = True
         report["animal"] = True
-    if reason == "target_not_detected" or focus.get("box") is None:
-        report["describe"] = "Target presence could not be verified; no species conclusion was made."
     elif route == "non_bird":
+        report["name"] = "No Bird"
+        report["bird"] = False
+        report["animal"] = False
+        report["describe"] = "The local router indicated a non-bird scene; no bird was identified."
+    elif route == "uncertain" and focus.get("box") is None:
+        detection_score = float((local_result.get("sceneRouter") or {}).get("birdDetectionScore") or 0)
+        if detection_score < ROUTER_WEAK_BIRD_DETECTION:
+            report["name"] = "No Bird"
+            report["bird"] = False
+            report["animal"] = False
+            report["describe"] = "No bird was detected; the scene was judged to contain no bird."
+    if reason == "target_not_detected" or focus.get("box") is None:
+        if report["name"] == "Unknown":
+            report["describe"] = "Target presence could not be verified; no species conclusion was made."
+    elif report["name"] == "Unknown" and route == "non_bird":
         report["describe"] = "The local router indicated a possible non-bird, but presence was not independently confirmed."
-    else:
+    elif report["name"] == "Unknown":
         report["describe"] = "Image evidence was insufficient to confirm presence or species."
     return report
 
@@ -1688,17 +1701,19 @@ def _event_frame_crops(event_images, local_result, limit=2):
     if not event_images:
         return []
     boxes = (local_result or {}).get("frameFocus") or []
-    crops = []
+    candidates = []
     for image, meta in zip(event_images, boxes):
-        if len(crops) >= limit:
-            break
         meta = meta or {}
-        if float(meta.get("score") or 0) < EVENT_CROP_MIN_SCORE:
+        score = float(meta.get("score") or 0)
+        if score < EVENT_CROP_MIN_SCORE:
+            continue
+        if meta.get("focusReason") == "bird_already_large_or_clipped":
             continue
         crop = _tight_crop(image, meta.get("box"))
         if crop is not None:
-            crops.append(crop)
-    return crops
+            candidates.append((score, crop))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [crop for _, crop in candidates[:limit]]
 
 
 def review_prepared(prepared, runtime):

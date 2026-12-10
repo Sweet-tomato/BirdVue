@@ -59,7 +59,7 @@ def boss_schema(quality_score):
         "additionalProperties": False,
         "required": REQUIRED_FIELDS,
         "properties": {
-            "qualityScore": {"type": "integer", "enum": [int(quality_score)]},
+            "qualityScore": {"type": "integer", "minimum": 0, "maximum": 100},
             "canIdentify": {"type": "boolean"},
             "describe": {"type": "string"},
             "categories": {"type": "string"},
@@ -391,12 +391,18 @@ def open_set_escape_settings(local_result):
         raise ValueError(
             "openSetEscape.singlePassMinimumOriginalCandidateContrasts must be between 0 and 6."
         )
+    proposal_maximum_rank = int(settings.get("proposalMaximumBioCLIPRank", 0))
+    if not 0 <= proposal_maximum_rank <= 100:
+        raise ValueError(
+            "openSetEscape.proposalMaximumBioCLIPRank must be between 0 and 100."
+        )
     return {
         **settings,
         "enabled": enabled,
         "maximumProposals": maximum_proposals,
         "minimumProposalFeatures": minimum_features,
         "maximumBioCLIPRank": maximum_bioclip_rank,
+        "proposalMaximumBioCLIPRank": proposal_maximum_rank,
         "secondPassMinimumSupportingFeatures": second_pass_minimum,
         "maximumChallengeCandidates": maximum_challenges,
         "prototypeMaximumRank": prototype_maximum_rank,
@@ -540,7 +546,8 @@ def challenge_candidate_context(local_result, existing_candidates, settings):
     }
 
 
-def select_open_set_candidates(review, local_result, existing_candidates, settings):
+def select_open_set_candidates(review, local_result, existing_candidates, settings,
+                               vlm_quality_score=50):
     status = {
         "enabled": bool(settings.get("enabled", False)),
         "eligible": False,
@@ -554,7 +561,7 @@ def select_open_set_candidates(review, local_result, existing_candidates, settin
     if local_result.get("_openSetEscapeSecondPass"):
         status["reason"] = "already_in_second_pass"
         return [], status
-    if int(local_result.get("qualityScore") or 0) < 50:
+    if int(vlm_quality_score) < 50:
         status["reason"] = "image_quality_below_species_threshold"
         return [], status
     decision = review.get("decision")
@@ -879,9 +886,6 @@ def top_pair_structured_fields(slots):
     return True
 
 
-RELAXED_EVIDENCE_CONFIDENCE_CAP = 0.45
-
-
 def review_evidence_policy(force_candidate, slots):
     """Pick the review evidence policy: strict only when both top-2 candidates
     hit the curated morphology field table, otherwise relaxed."""
@@ -890,7 +894,7 @@ def review_evidence_policy(force_candidate, slots):
     return {
         "mode": "relaxed_no_top_pair_fields" if relaxed else "strict",
         "top1Top2StructuredFields": strict_pair_fields,
-        "confidenceCap": RELAXED_EVIDENCE_CONFIDENCE_CAP if relaxed else None,
+        "confidenceCap": None,
         "relaxed": relaxed,
     }
 
@@ -1097,7 +1101,6 @@ def sanitize_report(report):
         report["name"] = "No Bird"
         report["categories"] = "Non-bird"
         report["alias"] = ""
-        report["confidence"] = min(0.3, float(report.get("confidence") or 0))
     return report
 
 
@@ -1233,9 +1236,10 @@ def enforce_candidate_decision(
     evidence_policy = review_evidence_policy(force_candidate, candidates)
     strict_pair_fields = evidence_policy["top1Top2StructuredFields"]
     relaxed_evidence = evidence_policy["relaxed"]
+    vlm_quality_score = int(report.get("qualityScore") or 0)
     if decision == "candidate" and (
         (not force_candidate and (
-            quality_score < 50
+            vlm_quality_score < 50
             or (
                 diagnostic_support_count < minimum_diagnostic_supports
                 and not consensus_exception_applied
@@ -1260,7 +1264,7 @@ def enforce_candidate_decision(
         review["candidateRank"] = None
         review["notes"] = (review.get("notes") or "") + " Program validation rejected insufficient species evidence."
     elif decision in {"genus", "family"} and (
-        quality_score < 50
+        vlm_quality_score < 50
         or distinguishing_support_count < max(2, int(minimum_supporting_features) - 1)
         or conflict_count > support_count
     ):
@@ -1277,11 +1281,6 @@ def enforce_candidate_decision(
         report["name"] = candidate["commonName"]
         report["alias"] = report.get("alias") or ""
         review["selectedStableId"] = candidate["stableId"]
-        if relaxed_evidence:
-            report["confidence"] = min(
-                evidence_policy["confidenceCap"],
-                float(report.get("confidence") or 0),
-            )
     elif decision == "genus":
         report["canIdentify"] = False
         report["bird"] = True
@@ -1289,7 +1288,6 @@ def enforce_candidate_decision(
         report["categories"] = candidate["genus"]
         report["name"] = f"Uncertain {candidate['genus']} species"
         report["alias"] = ""
-        report["confidence"] = min(0.6, float(report.get("confidence") or 0))
         review["selectedStableId"] = None
         review["evidenceCandidateStableId"] = candidate["stableId"]
     elif decision == "family":
@@ -1299,7 +1297,6 @@ def enforce_candidate_decision(
         report["categories"] = candidate["family"]
         report["name"] = candidate.get("familyEnglishName") or f"Uncertain {candidate['family']} bird"
         report["alias"] = ""
-        report["confidence"] = min(0.5, float(report.get("confidence") or 0))
         review["selectedStableId"] = None
         review["evidenceCandidateStableId"] = candidate["stableId"]
     elif decision == "no_bird":
@@ -1307,12 +1304,11 @@ def enforce_candidate_decision(
         report["canIdentify"] = False
         report["bird"] = False
         report["animal"] = any(report.get(field) is True for field in (
-            "squirrel", "raccoon", "rattus", "snake", "opossum", "person"
+            "squirrel", "raccoon", "rattus", "snake", "opossum"
         ))
         report["name"] = "No Bird"
         report["categories"] = "Non-bird"
         report["alias"] = ""
-        report["confidence"] = min(0.3, float(report.get("confidence") or 0))
     elif decision == "reject_all":
         review["selectedStableId"] = None
         report["canIdentify"] = False
@@ -1321,13 +1317,13 @@ def enforce_candidate_decision(
         report["name"] = "Unknown Bird"
         report["categories"] = "Unknown"
         report["alias"] = ""
-        report["confidence"] = min(0.3, float(report.get("confidence") or 0))
     else:
         raise ValueError(f"Unsupported review decision: {decision}")
     review["evidencePolicy"] = {
         "mode": evidence_policy["mode"],
         "top1Top2StructuredFields": evidence_policy["top1Top2StructuredFields"],
-        "confidenceCap": evidence_policy["confidenceCap"],
+        "confidenceCap": None,
+        "confidenceCapApplied": False,
     }
     return report, review
 
@@ -1339,13 +1335,15 @@ def validate_report(report, quality_score, allow_low_quality=False, allow_locati
     extra = [field for field in report if field not in REQUIRED_FIELDS]
     if missing or extra:
         raise ValueError(f"Boss JSON fields mismatch. missing={missing}, extra={extra}")
-    if report["qualityScore"] != quality_score:
-        raise ValueError("Doubao changed the locally computed qualityScore.")
+    if (not isinstance(report["qualityScore"], int)
+            or isinstance(report["qualityScore"], bool)
+            or not 0 <= report["qualityScore"] <= 100):
+        raise ValueError("qualityScore must be an integer between 0 and 100.")
     if not isinstance(report["canIdentify"], bool):
         raise ValueError("canIdentify must be boolean.")
     if not 0 <= float(report["confidence"]) <= 1:
         raise ValueError("confidence must be between 0 and 1.")
-    if quality_score < 50 and report["canIdentify"] and not allow_low_quality:
+    if report["qualityScore"] < 50 and report["canIdentify"] and not allow_low_quality:
         raise ValueError("canIdentify must be false when qualityScore is below 50.")
     if report["bird"] is False and report["canIdentify"]:
         raise ValueError("canIdentify must be false when no bird is present.")
@@ -1381,7 +1379,8 @@ def _original_candidate_contrast_count(review, candidate_slots, original_ids):
 
 
 def accept_confident_proposal(report, review, candidate_slots, quality_score, settings,
-                              *, geo_filter_applied=False):
+                              *, geo_filter_applied=False,
+                              proposal_maximum_rank=None, bioclip_rank_by_id=None):
     """Accept a model-proposed species outside the supplied candidate shortlist.
 
     Only used when ``openSetEscape.allowConfidentProposal`` is enabled. The
@@ -1389,6 +1388,10 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
     evidence plus at least one contradicted candidate rank; otherwise the first
     pass result (usually reject_all) is kept. The accepted species is capped in
     confidence and recorded under ``review.openSetProposal`` for audit.
+
+    When ``proposal_maximum_rank`` is set, the proposed species must also sit
+    within that local BioCLIP rank (rank map from the open-set candidate pool);
+    otherwise it is rejected with ``proposal_outside_bioclip_top_rank``.
 
     When the hard geographic filter restricted the candidate pool, a proposal is
     a deliberate bypass (non-local bird, e.g. screen/remote stream); it needs at
@@ -1402,6 +1405,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         "approved": False,
         "reason": "no_outside_proposal",
         "geoFilterBypassed": bool(geo_filter_applied),
+        "proposalMaximumBioCLIPRank": proposal_maximum_rank,
         "proposals": copy.deepcopy(proposals),
         "rejections": [],
     }
@@ -1427,7 +1431,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
     elif decision not in {"reject_all", "genus", "family"}:
         status["reason"] = "first_pass_decision_kept"
         return status
-    if int(quality_score) < int(settings.get("proposalMinimumQuality", 50)):
+    if int(report.get("qualityScore") or 0) < int(settings.get("proposalMinimumQuality", 50)):
         status["reason"] = "image_quality_below_proposal_threshold"
         return status
     minimum_features = int(
@@ -1463,6 +1467,9 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             if isinstance(value, int) and not isinstance(value, bool)
         }
         reason = None
+        bio_clip_rank = None
+        if entry is not None and bioclip_rank_by_id is not None:
+            bio_clip_rank = bioclip_rank_by_id.get(str(entry.get("stableId")))
         if not raw_name:
             reason = "missing_scientific_name"
         elif entry is None:
@@ -1472,6 +1479,10 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             in existing_names
         ):
             reason = "already_in_candidate_slots"
+        elif proposal_maximum_rank and (
+            bio_clip_rank is None or int(bio_clip_rank) > int(proposal_maximum_rank)
+        ):
+            reason = "proposal_outside_bioclip_top_rank"
         elif len(evidence) < minimum_features:
             reason = "insufficient_visible_feature_evidence"
         elif not contradicted:
@@ -1484,7 +1495,11 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         ):
             reason = "proposal_family_differs_from_selected_candidate"
         if reason is not None:
-            status["rejections"].append({"scientificName": raw_name, "reason": reason})
+            status["rejections"].append({
+                "scientificName": raw_name,
+                "reason": reason,
+                "bioCLIPRank": bio_clip_rank,
+            })
             continue
 
         scientific_name = str(entry.get("scientificName") or raw_name)
@@ -1510,6 +1525,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             "observedFeatureEvidence": evidence,
             "contradictedCandidateRanks": contradicted,
             "resolvedStableId": entry.get("stableId"),
+            "bioCLIPRank": bio_clip_rank,
             "geoFilterBypassed": bool(geo_filter_applied),
             "overrodeCandidate": (
                 {
@@ -1547,6 +1563,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
                 "stableId": entry.get("stableId"),
                 "scientificName": scientific_name,
                 "commonName": common_name,
+                "bioCLIPRank": bio_clip_rank,
             },
         })
         return status
@@ -1681,65 +1698,81 @@ Challenge rule: a final answer is still restricted to the supplied candidate slo
         escape_rule = ""
         challenge_section = ""
         shortlist_rule = "You must not add any unlisted species."
-    quality_rule = (
-        "The forced-choice experiment may identify below quality 50 only when its evidence safety gates pass."
-        if force_candidate else "If it is below 50, canIdentify must be false."
-    )
     evidence_rule = (
         "Use only directly visible diagnostic contrasts; apply the forced-choice safety gates below."
         if force_candidate else
         f"Requires at least {local_result['pipelineConfig']['reviewMinimumSupportingFeatures']} visibly supporting, species-specific diagnostic features."
     )
-    system_prompt = f"""输出保持精炼：说明性文字不超过 40 个英文单词，notes 不超过 2 句，healthDescription 不超过 25 个英文单词；八项特征与诊断性判定仍须完整给出，不得省略证据。
+    system_static = (
+        """输出保持精炼：说明性文字不超过 40 个英文单词，notes 不超过 2 句，healthDescription 不超过 25 个英文单词；八项特征与诊断性判定仍须完整给出，不得省略证据。
 你是专业的鸟类图像审核代理。所有说明性文字必须使用英文，以确保下游契约不变。
-本地质量分为 {quality_score}，按质量管理要求执行。{quality_rule}
-{comparison_rule}
+你必须独立评估鉴定可用性并给出 qualityScore（0-100 整数）：
+看不到鸟头（背对镜头、头部完全遮挡、只有躯干或局部身体）为 0-49；
+能看到鸟头但喙、眼周、冠羽或面部被遮挡或模糊，不足以物种级鉴定为 50-79；
+鸟头、喙、眼周清晰可见且足以做物种级鉴定为 80-100。
 决策策略：鸟清晰可见时，选择可见形态与图像最一致的已提供候选。不得仅因部分特征不可观察、属共有特征或其它槽位存在冲突就返回拒选；只有当没有任何已提供候选与清晰可见的鸟一致时（例如某项可见诊断特征主动否定了所有槽位）才拒选。即使少数特征模糊或被遮挡，最佳可见匹配仍是有效决策。
-已提供的 BioCLIP 候选只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。{shortlist_rule} {evidence_rule} 若判断只能到属或科，则返回所选候选列出的层级。所有候选都冲突或证据不足时应拒选；看不到鸟时应报告无鸟。
+已提供的 BioCLIP 候选只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。本次输出限制与证据门槛见后续参数块。若判断只能到属或科，则返回所选候选列出的层级。所有候选都冲突或证据不足时应拒选；看不到鸟时应报告无鸟。
 严格评估以下八项特征：喙、眼圈、冠羽、面部/头部图纹、翼斑、尾形、体色、眼周裸皮与虹膜颜色。体色评估整体色调及上体与下体的对比；眼周裸皮评估眼周或眼后裸皮与虹膜颜色，其与羽状眼圈不同。每项都要给出状态判断、诊断性判断，以及它真正能区分的其它候选槽位。面罩、眉纹、颊斑、顶纹或边界清晰的头部色块等可见面部/头部图纹应与冠羽分开。多数鸟共有的宽泛特征不算物种证据；不得按科级刻板印象推断喙形、冠羽、面部图纹或羽色。一般性的粗喙或深色喙、平滑头部或无冠羽、宽泛的棕/红褐翼色，除非已知确切的可见形状或图案能排除某个具名竞争候选，否则不算物种特异。体色偏深/偏浅，或虹膜与裸皮偏浅/偏深，仅在对比候选已知恰好在该维度不同时才属物种特异；不知道确切对比时按共有特征处理。下文相对差异说明给出了已提供候选对的确切对比维度：明确列出的维度视为已知，须目视评估，不得按共有特征处理。不可观察的特征不得声称具有物种诊断性，也不得声称能区分任何候选。绝不虚构隐藏特征或图像不支持的对比。
-{detail_evidence_rule}
 name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名。除非直接可见，不得推断性别、年龄、羽色、健康问题、行为或标签。证据缺失时如实留空，不要编造。
-{rarity_rule} 无可靠别名或亚科时不要编造。
+无可靠别名或亚科时不要编造。
 健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
-{escape_rule}
-{TAG_GUIDE}
-{candidate_section}{trait_section}{challenge_section}{reference_section}{graph_section}"""
+置信度规则：report.confidence 必须反映你对本次鉴定的真实信心（0-1），不要被任何预设档位限制。证据充分、物种特征明确为 0.8-1.0；有部分支持但仍不确定为 0.4-0.7；证据不足只是勉强匹配为 0.1-0.3；no_bird 或 reject_all 也要如实给分，不要一律填 0。review.notes 中用一句话解释你的置信度理由。
+"""
+        + TAG_GUIDE
+    )
+    dynamic_parts = [
+        f"本次本地图像清晰度参考分：{quality_score}（仅供参照，不要照抄）。",
+        f"本次提供 {candidate_count} 个候选槽位。",
+        comparison_rule,
+        shortlist_rule,
+        evidence_rule,
+        detail_evidence_rule,
+        rarity_rule,
+        escape_rule,
+        ("强制实验模式下，只有证据安全门控通过时才可在低分下给出鉴定。"
+         if force_candidate else
+         "若你给出的 qualityScore 低于 50，canIdentify 必须为 false。"),
+        candidate_section,
+        trait_section,
+        challenge_section,
+        reference_section,
+        graph_section,
+    ]
     if force_candidate:
-        system_prompt += (
-            "\n强制选择模式：比较已提供的候选槽位，但不得覆盖程序安全门控。"
-            "鸟可见且证据通过门控时，必须选择一个已提供候选；看不到鸟时，应报告无鸟。"
+        dynamic_parts.append(
+            "\n强制复核模式：比较已提供的候选槽位，但不得覆盖程序安全门控。"
+            "鸟可见且证据充分时，选择一个已提供候选；看不到鸟时报告无鸟；"
+            "证据不足时按下方细分规则拒选，不得猜测物种。"
         )
         if force_allows_unknown:
             if prompt_pair_fields:
                 # strict: both top-2 candidates have curated morphology fields
-                system_prompt += (
+                dynamic_parts.append(
                     " 前二候选均有结构化特征字段，按严格证据执行："
                     "若五项或以上必需特征不可观察、无任何物种特异诊断支持，或冲突数超过支持数，"
-                    "则应拒选，不要猜测物种，并保持低置信度。"
+                    "则应拒选，不要猜测物种，并按真实证据给分。"
                     "证据只有一个候选时，不得虚构平票或前二比较。"
                 )
             elif quality_score >= 80:
-                # relaxed + high quality: still force a best-effort candidate
-                system_prompt += (
+                # relaxed + high quality: prefer rejection when evidence is insufficient
+                dynamic_parts.append(
                     " 当前图像质量高，但前二候选未命中结构化特征字段："
-                    "只要鸟可见且形态与某个候选整体吻合，即使仅有属共有特征支持，"
-                    "也必须选该候选并给出具体物种，并保持低置信度；"
-                    "仅当没有任何可见特征支持，或冲突数超过支持数时，才应拒选。"
+                    "缺少结构化物种特异特征时不得猜测具体物种，应优先拒选（reject_all）；"
+                    "只有存在明确的物种特异可见诊断特征、且与某候选吻合时，才选择该候选并按真实证据给分。"
                     "证据只有一个候选时，不得虚构平票或前二比较。"
                 )
             else:
-                # relaxed + low quality
-                system_prompt += (
-                    " 前二候选未同时命中结构化特征字段，放宽证据门槛："
-                    "只要鸟清晰可见、至少一项可见特征支持某个候选，且冲突数不超过支持数，"
-                    "就应选择整体最吻合的候选，不得仅因缺少物种特异证据而拒选；"
-                    "此时保持低置信度，且不得虚构图像中不可见的诊断特征。"
-                    "仅当没有任何可见特征支持，或冲突数超过支持数时，才应拒选。"
+                # relaxed + low quality: prefer rejection when evidence is insufficient
+                dynamic_parts.append(
+                    " 前二候选未同时命中结构化特征字段："
+                    "缺少结构化物种特异特征时不得猜测具体物种，应优先拒选（reject_all）；"
+                    "只有存在明确的物种特异可见诊断特征、且与某候选吻合时，才选择该候选并按真实证据给分。"
+                    "不得虚构图像中不可见的诊断特征。"
                     "证据只有一个候选时，不得虚构平票或前二比较。"
                 )
 
     if allow_confident_proposal:
-        system_prompt += (
+        dynamic_parts.append(
             "\n开放提案：如果所有已提供候选都与可见形态明显不符，而图像证据明确指向候选池以外的物种，"
             f"且你能给出至少 {int(escape_settings.get('proposalMinimumVisibleFeatures', 2))} 项直接可见的形态证据、"
             "并指出被它否定的候选槽位号，可以在 outsideCandidates 中填写该物种："
@@ -1759,7 +1792,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 )
             except (TypeError, ValueError):
                 coordinate_text = "unknown"
-            system_prompt += (
+            dynamic_parts.append(
                 f"\n地理约束说明：设备坐标为 {coordinate_text}，候选槽位已按所在 3° 网格"
                 f"（{geo_filter_context.get('cellId')}）的本地鸟类池"
                 f"（{geo_filter_context.get('poolSpecies')} 种）过滤。"
@@ -1839,10 +1872,14 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             },
         ])
 
+    system_dynamic = "\n".join(part for part in dynamic_parts if part)
     payload = {
         "model": model,
         "input": [
-            {"role": "system", "content": [{"type": "input_text", "text": system_prompt}]},
+            {"role": "system", "content": [
+                {"type": "input_text", "text": system_static},
+                {"type": "input_text", "text": system_dynamic},
+            ]},
             {"role": "user", "content": content},
         ],
         "reasoning": {"effort": os.environ.get("DOUBAO_REASONING_EFFORT", "minimal")},
@@ -1931,6 +1968,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         "model": model,
         "promptMode": mode,
         "reviewTrigger": review_trigger,
+        "localQualityScore": quality_score,
         "inputImageCount": sum(item["type"] == "input_image" for item in content),
         "eventImageCount": len(event_images) if event_images is not None else 0,
         "latencyMs": round((time.perf_counter() - started) * 1000),
@@ -1946,6 +1984,19 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         geo_filter_applied = bool(
             ((local_result.get("geographicPrior") or {}).get("filter") or {}).get("applied")
         )
+        proposal_maximum_rank = int(
+            escape_settings.get("proposalMaximumBioCLIPRank", 0) or 0
+        )
+        proposal_rank_by_id = None
+        if proposal_maximum_rank:
+            open_set_pool = (local_result.get("globalBioCLIP") or {}).get(
+                "openSetCandidatePool"
+            ) or []
+            proposal_rank_by_id = {
+                str(row.get("stableId")): index + 1
+                for index, row in enumerate(open_set_pool)
+                if row.get("stableId")
+            }
         proposal_status = accept_confident_proposal(
             report,
             review,
@@ -1953,6 +2004,8 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             quality_score,
             escape_settings,
             geo_filter_applied=geo_filter_applied,
+            proposal_maximum_rank=proposal_maximum_rank,
+            bioclip_rank_by_id=proposal_rank_by_id,
         )
         if proposal_status.get("approved"):
             meta["openSetEscape"] = proposal_status
@@ -1996,9 +2049,6 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 f"Uncertain {genus} species" if genus else "Unknown Bird"
             )
             report["alias"] = ""
-            report["confidence"] = min(
-                0.4, float(report.get("confidence") or 0.0)
-            )
             review["decision"] = "genus" if genus else "reject_all"
             review["selectedStableId"] = None
             review["evidenceCandidateStableId"] = selected_id
@@ -2037,6 +2087,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         local_result,
         candidates["candidateSlots"],
         escape_settings,
+        vlm_quality_score=int(report.get("qualityScore") or 0),
     )
     meta["openSetEscape"] = escape_status
     if not accepted:
