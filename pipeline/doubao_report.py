@@ -154,12 +154,14 @@ def review_schema(
                 "required": [
                     "scientificName",
                     "commonName",
+                    "confidence",
                     "observedFeatureEvidence",
                     "contradictedCandidateRanks",
                 ],
                 "properties": {
                     "scientificName": scientific_name_schema,
                     "commonName": {"type": "string"},
+                    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                     "observedFeatureEvidence": {
                         "type": "array",
                         "minItems": 1,
@@ -1398,6 +1400,12 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
     least ``proposalGeoBypassMinEvidence`` visible evidence and is marked with
     ``geoFilterBypassed`` in the audit trail.
     """
+    proposal_minimum_confidence = float(
+        settings.get("proposalMinimumConfidence", 0.6)
+    )
+    vagrant_minimum_features = int(
+        settings.get("proposalVagrantMinEvidence", 3)
+    )
     proposals = review.get("outsideCandidates") or []
     status = {
         "enabled": True,
@@ -1406,6 +1414,8 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         "reason": "no_outside_proposal",
         "geoFilterBypassed": bool(geo_filter_applied),
         "proposalMaximumBioCLIPRank": proposal_maximum_rank,
+        "proposalMinimumConfidence": proposal_minimum_confidence,
+        "vagrantMinimumEvidence": vagrant_minimum_features,
         "proposals": copy.deepcopy(proposals),
         "rejections": [],
     }
@@ -1470,6 +1480,16 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         bio_clip_rank = None
         if entry is not None and bioclip_rank_by_id is not None:
             bio_clip_rank = bioclip_rank_by_id.get(str(entry.get("stableId")))
+        raw_proposal_confidence = proposal.get("confidence")
+        if (
+            isinstance(raw_proposal_confidence, bool)
+            or not isinstance(raw_proposal_confidence, (int, float))
+            or not 0.0 <= float(raw_proposal_confidence) <= 1.0
+        ):
+            proposal_confidence = None
+        else:
+            proposal_confidence = float(raw_proposal_confidence)
+        rank_scope = "local_pool" if bio_clip_rank is not None else "vagrant"
         if not raw_name:
             reason = "missing_scientific_name"
         elif entry is None:
@@ -1479,10 +1499,20 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             in existing_names
         ):
             reason = "already_in_candidate_slots"
-        elif proposal_maximum_rank and (
-            bio_clip_rank is None or int(bio_clip_rank) > int(proposal_maximum_rank)
+        elif proposal_confidence is None:
+            reason = "missing_or_invalid_proposal_confidence"
+        elif proposal_confidence < proposal_minimum_confidence:
+            reason = "proposal_confidence_below_threshold"
+        elif (
+            rank_scope == "local_pool"
+            and proposal_maximum_rank
+            and int(bio_clip_rank) > int(proposal_maximum_rank)
         ):
             reason = "proposal_outside_bioclip_top_rank"
+        elif rank_scope == "vagrant" and len(evidence) < max(
+            minimum_features, vagrant_minimum_features
+        ):
+            reason = "insufficient_visible_feature_evidence"
         elif len(evidence) < minimum_features:
             reason = "insufficient_visible_feature_evidence"
         elif not contradicted:
@@ -1499,6 +1529,8 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
                 "scientificName": raw_name,
                 "reason": reason,
                 "bioCLIPRank": bio_clip_rank,
+                "proposalConfidence": proposal_confidence,
+                "rankScope": rank_scope,
             })
             continue
 
@@ -1513,7 +1545,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         report["name"] = common_name
         report["alias"] = ""
         report["confidence"] = round(
-            min(cap, max(0.3, float(report.get("confidence") or 0))), 4
+            min(cap, max(0.3, float(proposal_confidence))), 4
         )
         review["originalDecision"] = review.get("originalDecision") or review.get("decision")
         review["decision"] = "candidate"
@@ -1525,7 +1557,9 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             "observedFeatureEvidence": evidence,
             "contradictedCandidateRanks": contradicted,
             "resolvedStableId": entry.get("stableId"),
+            "confidence": proposal_confidence,
             "bioCLIPRank": bio_clip_rank,
+            "rankScope": rank_scope,
             "geoFilterBypassed": bool(geo_filter_applied),
             "overrodeCandidate": (
                 {
@@ -1564,6 +1598,8 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
                 "scientificName": scientific_name,
                 "commonName": common_name,
                 "bioCLIPRank": bio_clip_rank,
+                "rankScope": rank_scope,
+                "proposalConfidence": proposal_confidence,
             },
         })
         return status
@@ -1777,7 +1813,12 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             f"且你能给出至少 {int(escape_settings.get('proposalMinimumVisibleFeatures', 2))} 项直接可见的形态证据、"
             "并指出被它否定的候选槽位号，可以在 outsideCandidates 中填写该物种："
             "scientificName 用双名法拉丁学名（eBird/AviList 规范名），commonName 用 eBird 英文常用名，"
-            "observedFeatureEvidence 列出可见证据，contradictedCandidateRanks 列出被否定的候选槽位号。"
+            "observedFeatureEvidence 列出可见证据，contradictedCandidateRanks 列出被否定的候选槽位号，"
+            f"confidence 给出你对这个提案物种的真实信心（0-1）；低于 {float(escape_settings.get('proposalMinimumConfidence', 0.6)):.2f} 的提案不会被采纳。"
+            "如果提案物种属于本地候选池，它还必须排在本地 BioCLIP 前 "
+            f"{int(escape_settings.get('proposalMaximumBioCLIPRank', 10))} 名；"
+            "如果提案物种是本地池以外的迷鸟/外地鸟，则不走排名门槛，但同样需要高置信度和至少 "
+            f"{int(escape_settings.get('proposalVagrantMinEvidence', 3))} 条可见证据。"
             "即使首轮已选出一个候选，只要该候选与可见形态仍明显不符、而池外物种更吻合，也可以这样提案，"
             "并把该候选的槽位号一并写进 contradictedCandidateRanks。"
             "没有把握时不要填写，不得编造物种。"

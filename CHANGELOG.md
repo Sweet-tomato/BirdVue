@@ -3,6 +3,18 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 B 提案改为置信度门槛，迷鸟单独放行
+
+背景：B 提案没有自己的置信度字段，程序只能按证据条数/排名收，再用 0.5/0.4 封顶输出；封顶后又被低置信度脏数据规则丢弃，等于白做。要求：允许豆包提池外物种，但置信度够高才放行；本地池外的迷鸟要保住。
+
+改动：
+
+- `outsideCandidates` schema 增加必填 `confidence`（0–1），提示词要求按真实信心打分，并说明低于 `proposalMinimumConfidence`（0.6）会被拒。
+- `accept_confident_proposal` 新增置信度门槛：`proposal_confidence_below_threshold`；输出置信度改为基于提案置信度封顶。
+- 排名门槛改为**只作用于本地候选池内**的提案：池内物种需排本地 BioCLIP 前 10；本地池外物种按迷鸟路径处理，跳过排名门槛，但要求至少 3 条可见证据（`proposalVagrantMinEvidence`），审计记录 `rankScope=vagrant`。
+- 脏数据过滤增加 `outputFilter.exemptOpenSetEscape=true`：已采纳的 open-set 结果不再被 `low_confidence_species` 二次丢弃（person/非鸟名规则仍然生效）。
+- 配置新增 `proposalMinimumConfidence=0.6`、`proposalVagrantMinEvidence=3`、`exemptOpenSetEscape=true`；`API.md` 同步说明；新增/更新 5 个单测，全套 136 个通过。
+
 ## 2026-12-10 Unknown Bird 低置信度也丢弃
 
 背景：`Unknown Bird` 结果 confidence 0.25 仍会传回服务端；它被通用名规则豁免，不在原来的低置信度过滤范围内。

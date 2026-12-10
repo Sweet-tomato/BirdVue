@@ -79,6 +79,14 @@ def dirty_result_reasons(result, settings, resolver=None):
         resolve = resolver or _default_resolver
         if resolve(name) is None:
             return [{"rule": "non_bird_name", "name": name}]
+    open_set_escape = (
+        ((result or {}).get("meta") or {}).get("decisionSource")
+        == "doubao_open_set_escape_review"
+    )
+    if open_set_escape and bool(settings.get("exemptOpenSetEscape", True)):
+        # Validated open-set proposals carry their own confidence gate and are
+        # capped below the species threshold on purpose; do not re-drop them.
+        return []
     if name in UNKNOWN_NAMES:
         threshold = float(settings.get("unknownConfidenceThreshold", 0.5))
         if confidence is not None and confidence < threshold:

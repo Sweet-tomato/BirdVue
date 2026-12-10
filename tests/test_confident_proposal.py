@@ -23,6 +23,8 @@ SETTINGS = {
     "proposalOverrideMinEvidence": 3,
     "proposalOverrideConfidenceCap": 0.4,
     "proposalGeoBypassMinEvidence": 3,
+    "proposalMinimumConfidence": 0.6,
+    "proposalVagrantMinEvidence": 3,
     "maximumProposals": 1,
 }
 
@@ -44,6 +46,7 @@ REPORT = {
 
 JUNGLE = {
     "scientificName": "Acridotheres fuscus",
+    "confidence": 0.9,
     "commonName": "Jungle Myna",
     "observedFeatureEvidence": ["white wing patch", "yellow bill", "dark underparts"],
     "contradictedCandidateRanks": [1],
@@ -58,6 +61,7 @@ def review(decision="candidate", rank=1, proposal=None, features=None):
         "notes": "",
     }
     if proposal is not None:
+        proposal.setdefault("confidence", 0.9)
         payload["outsideCandidates"] = [proposal]
     return payload
 
@@ -119,7 +123,7 @@ class ConfidentProposalTests(unittest.TestCase):
         proposal = {
             "scientificName": "Chloebia gouldiae",
             "commonName": "Gouldian Finch",
-            "observedFeatureEvidence": ["red face", "blue nape"],
+            "observedFeatureEvidence": ["red face", "blue nape", "green back"],
             "contradictedCandidateRanks": [1, 2],
         }
         rev = review("reject_all", None, proposal)
@@ -241,11 +245,57 @@ class ProposalRankGateTests(unittest.TestCase):
         )
 
     @needs_registry
-    def test_unknown_rank_rejected(self):
+    def test_vagrant_outside_local_pool_approved(self):
+        # Not present in the local (geo-filtered) pool: treated as a vagrant,
+        # skips the local rank gate but needs 3 evidence items and confidence.
         status = self._status({})
+        self.assertTrue(status["approved"], status)
+        self.assertEqual(status["acceptedCandidate"]["rankScope"], "vagrant")
+
+    @needs_registry
+    def test_low_proposal_confidence_rejected(self):
+        entry = self._entry("Chloebia gouldiae")
+        rep = dict(REPORT, canIdentify=False, categories="Unknown", name="Unknown Bird", confidence=0.3)
+        proposal = {
+            "scientificName": "Chloebia gouldiae",
+            "commonName": "Gouldian Finch",
+            "confidence": 0.4,
+            "observedFeatureEvidence": ["red face", "blue nape", "green back"],
+            "contradictedCandidateRanks": [1, 2],
+        }
+        rev = review("reject_all", None, proposal)
+        settings = dict(SETTINGS, proposalMaximumBioCLIPRank=10)
+        status = doubao_report.accept_confident_proposal(
+            rep, rev, SLOTS, 95, settings,
+            proposal_maximum_rank=10,
+            bioclip_rank_by_id={entry["stableId"]: 8},
+        )
         self.assertFalse(status["approved"])
         self.assertIn(
-            "proposal_outside_bioclip_top_rank",
+            "proposal_confidence_below_threshold",
+            [item["reason"] for item in status["rejections"]],
+        )
+
+    @needs_registry
+    def test_missing_proposal_confidence_rejected(self):
+        entry = self._entry("Chloebia gouldiae")
+        rep = dict(REPORT, canIdentify=False, categories="Unknown", name="Unknown Bird", confidence=0.3)
+        proposal = {
+            "scientificName": "Chloebia gouldiae",
+            "commonName": "Gouldian Finch",
+            "observedFeatureEvidence": ["red face", "blue nape", "green back"],
+            "contradictedCandidateRanks": [1, 2],
+        }
+        rev = review("reject_all", None, proposal)
+        rev["outsideCandidates"][0].pop("confidence", None)
+        status = doubao_report.accept_confident_proposal(
+            rep, rev, SLOTS, 95, dict(SETTINGS, proposalMaximumBioCLIPRank=10),
+            proposal_maximum_rank=10,
+            bioclip_rank_by_id={entry["stableId"]: 8},
+        )
+        self.assertFalse(status["approved"])
+        self.assertIn(
+            "missing_or_invalid_proposal_confidence",
             [item["reason"] for item in status["rejections"]],
         )
 

@@ -110,6 +110,14 @@ class OutputFilterTests(unittest.TestCase):
             self.assertEqual(dirty_result_reasons(result(name, 0.9), SETTINGS, resolver), [], name)
 
 
+    def test_open_set_escape_exempt_from_confidence(self):
+        settings = dict(SETTINGS, exemptOpenSetEscape=True)
+        payload = {
+            "report": {"name": "Chloebia gouldiae", "confidence": 0.4},
+            "meta": {"decisionSource": "doubao_open_set_escape_review"},
+        }
+        self.assertEqual(dirty_result_reasons(payload, settings, resolver), [])
+
 if __name__ == "__main__":
     unittest.main()
 

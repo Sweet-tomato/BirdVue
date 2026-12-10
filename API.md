@@ -71,7 +71,10 @@ Authorization: Bearer <BIRD_API_KEY>
 - WGS84 经纬度；`capturedAt` 建议 ISO-8601 字符串（月份权重按事件时间计算，毫秒时间戳只走全年权重）。
 - 传了合法坐标且落在资产覆盖内：BioCLIP 只对 3° 网格内的本地鸟种计算候选，Top5 / margin / 复核短名单全部只来自本地鸟种；`meta.geographicPrior.hardFiltering=true`，`meta.geographicPrior.filter` 给出 `cellId` / `poolSpecies` / `maskedSpecies` / `reason`。
 - 覆盖范围：中国 + 北美，473 格（东经 70–140 北纬 15–55，以及北美）。范围外、坐标非法、本地池小于 `minPoolSpecies`（默认 20）时**中性回退**，行为与不传 location 完全一致，不发 422。
-- 豆包复核会收到设备坐标与“候选池已按本地鸟类过滤”的说明；若图像明显不是本地鸟，豆包可以在 `outsideCandidates` 中提出池外物种，程序校验 AviList 后仍可采纳，审计字段 `review.openSetProposal.geoFilterBypassed=true`、`meta.openSetEscape.geoFilterBypassed=true`。提案物种还必须落在本地 BioCLIP 前 `openSetEscape.proposalMaximumBioCLIPRank`（当前 10）名内，否则以 `proposal_outside_bioclip_top_rank` 拒绝。
+- 豆包复核会收到设备坐标与“候选池已按本地鸟类过滤”的说明；若图像明显不是本地鸟，豆包可以在 `outsideCandidates` 中提出池外物种，程序校验 AviList 后仍可采纳，审计字段 `review.openSetProposal.geoFilterBypassed=true`、`meta.openSetEscape.geoFilterBypassed=true`。
+- 每个提案必须带 `confidence`（0–1）：低于 `openSetEscape.proposalMinimumConfidence`（当前 0.6）直接拒绝（`proposal_confidence_below_threshold`）。
+- 提案物种在本地候选池内时，还必须排在本地 BioCLIP 前 `openSetEscape.proposalMaximumBioCLIPRank`（当前 10）名，否则以 `proposal_outside_bioclip_top_rank` 拒绝；不在本地池内的外地鸟/迷鸟走 vagrant 路径，不走排名门槛，但要求至少 `openSetEscape.proposalVagrantMinEvidence`（3）条可见证据和高置信度。
+- 采纳后的结果即使置信度被封顶到 0.5（推翻候选 0.4），也不会再被低置信度脏数据规则丢弃（`outputFilter.exemptOpenSetEscape=true`）。
 - 完成态顶层保持 14 字段业务契约，`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
 
 #### 结果质量过滤（outputFilter）
