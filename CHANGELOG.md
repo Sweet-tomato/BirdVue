@@ -3,18 +3,19 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
-## 2026-12-10 结果质量过滤：低置信度物种 / 高置信度属级结果整条丢弃
+## 2026-12-10 结果过滤扩展：person=true 与非鸟英文名整条丢弃
 
-背景：返回给业务服务端的结果里混有低置信度物种结论，以及 `Uncertain <属> species` 却给高置信度的结果。要求按两类规则整条丢弃，不返回给服务端。
+背景：画面里有人（person=true）的事件、以及豆包把松鼠/蛇等非鸟动物英文名当作 name 返回的结果，不应再回传业务端。
 
 改动：
 
-- 新增 `pipeline/output_filter.py`：`dirty_result_reasons(result, settings)`，规则 `low_confidence_species`（物种级 confidence < 0.5）与 `high_confidence_genus`（`Uncertain <属> species` 且 confidence ≥ 0.5）；`Unknown` / `No Bird` 不过滤。
-- `config/pipeline_config.json` 新增 `outputFilter`（enabled、两个阈值）。
-- `api/bird_frames_service.py`：
-  - 同步 `/v1/identify` 命中返回 422 `{"code":"dirty_result","reasons":[...]}`。
-  - 异步 `/v1/jobs` 命中后任务状态记 `filtered`，不写 `result.json`、不发送 callbackUrl 回调，只写 `filtered.json`；`/v1/results/{id}` 返回 422 + 原因。
-- `API.md` 新增结果质量过滤说明；新增 `tests/test_output_filter.py` 6 个用例。
+- `pipeline/output_filter.py` 新增两条规则：
+  - `person_present`：`report.person is True` 时整条丢弃，不论物种结果；
+  - `non_bird_name`：name 含 squirrel/snake/rat/mouse/raccoon/opossum/thief 等非鸟词，且解析不到 AviList 鸟类时丢弃；能解析的真实鸟名（如 `Squirrel Cuckoo`）保留。
+- `config/pipeline_config.json`：`outputFilter.dropPersonAlways=true`，词表可用 `nonBirdNameTerms` 覆盖。
+- `API.md` 更新规则表；`tests/test_output_filter.py` 扩到 10 个用例。
+
+历史数据影响：`person=true` 共 7,556 条（No Bird 7,436、Unknown Bird 75、带物种结论 45）今后整体丢弃；当前数据没有 name 为松鼠/蛇的样本，`non_bird_name` 暂不命中。
 
 ## 2026-12-10 B 提案限制本地 BioCLIP Top10
 

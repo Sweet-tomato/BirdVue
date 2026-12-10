@@ -1,24 +1,70 @@
 """Output quality gate: drop dirty identification results before returning them.
 
 Rules (configured under ``outputFilter`` in pipeline_config.json):
+- ``person_present``: the report flags a person in frame; the whole event is
+  dropped regardless of the species result (privacy / maintenance scenes).
+- ``non_bird_name``: the returned name is a non-bird animal label (squirrel,
+  snake, rat, thief, ...) and it does not resolve to an AviList bird, so real
+  birds such as "Squirrel Cuckoo" are kept.
 - ``low_confidence_species``: species-level result with confidence below
   ``lowConfidenceSpeciesThreshold``.
 - ``high_confidence_genus``: ``Uncertain <Genus> species`` result with
   confidence at or above ``highConfidenceGenusThreshold``.
 
-Unknown / No Bird results are not filtered by these rules.
+``Unknown`` / ``No Bird`` names are not filtered by the confidence rules.
 """
 from __future__ import annotations
 
+import re
+
 GENERIC_NAMES = {"", "Unknown", "Unknown Bird", "No Bird"}
 
+DEFAULT_NON_BIRD_TERMS = [
+    "squirrel", "snake", "rat", "mouse", "raccoon", "opossum", "thief",
+    "human", "person", "cat", "dog", "hedgehog",
+    "松鼠", "蛇", "鼠", "偷吃贼", "浣熊", "负鼠",
+]
 
-def dirty_result_reasons(result, settings):
+
+def _non_bird_terms(settings):
+    terms = settings.get("nonBirdNameTerms")
+    if isinstance(terms, list) and terms:
+        return [str(term).strip().lower() for term in terms if str(term).strip()]
+    return DEFAULT_NON_BIRD_TERMS
+
+
+def _name_has_non_bird_term(name, settings):
+    lowered = name.lower()
+    tokens = set(re.findall(r"[a-z]+", lowered))
+    for term in _non_bird_terms(settings):
+        if term in tokens or term in lowered:
+            return True
+    return False
+
+
+def _default_resolver(name):
+    try:
+        from bird_cli import resolve_species_entry
+    except Exception:  # noqa: BLE001 - registry unavailable stays neutral
+        return None
+    try:
+        return resolve_species_entry(name)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def dirty_result_reasons(result, settings, resolver=None):
     settings = settings or {}
     if not bool(settings.get("enabled", False)):
         return []
     report = (result or {}).get("report") or {}
     name = str(report.get("name") or "").strip()
+    if bool(settings.get("dropPersonAlways", True)) and report.get("person") is True:
+        return [{"rule": "person_present", "name": name}]
+    if name not in GENERIC_NAMES and _name_has_non_bird_term(name, settings):
+        resolve = resolver or _default_resolver
+        if resolve(name) is None:
+            return [{"rule": "non_bird_name", "name": name}]
     if name in GENERIC_NAMES:
         return []
     confidence = report.get("confidence")

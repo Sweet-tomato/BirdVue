@@ -49,9 +49,10 @@
   },
   "outputFilter": {
     "enabled": true,
+    "dropPersonAlways": true,
     "lowConfidenceSpeciesThreshold": 0.5,
     "highConfidenceGenusThreshold": 0.5,
-    "note": "2026-12-10: dirty-result gate before returning to callers. Species-level results with confidence < lowConfidenceSpeciesThreshold and 'Uncertain <Genus> species' results with confidence >= highConfidenceGenusThreshold are dropped as dirty. Sync /v1/identify returns 422 dirty_result with reasons; async jobs are marked filtered, skip callbackUrl delivery and polling returns 422. Unknown / No Bird results are not filtered by this gate."
+    "note": "2026-12-10: dirty-result gate before returning to callers. (1) person=true drops the whole event regardless of species; (2) names that are non-bird animal labels (squirrel/snake/rat/thief/...) and do not resolve to AviList are dropped, while real birds such as 'Squirrel Cuckoo' are kept; (3) species-level results with confidence < lowConfidenceSpeciesThreshold and 'Uncertain <Genus> species' with confidence >= highConfidenceGenusThreshold are dropped. Sync /v1/identify returns 422 dirty_result with reasons; async jobs are marked filtered, skip callbackUrl delivery and polling returns 422. Unknown / No Bird names are not filtered by the confidence rules."
   },
   "supplementalCandidates": {
     "catalog": "AviList-v2025b-missing-640",

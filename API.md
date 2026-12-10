@@ -76,12 +76,16 @@ Authorization: Bearer <BIRD_API_KEY>
 
 #### 结果质量过滤（outputFilter）
 
-服务端返回前会丢弃两类“脏结果”，规则见 `config/pipeline_config.json` 的 `outputFilter`：
+服务端返回前会丢弃下列“脏结果”，规则见 `config/pipeline_config.json` 的 `outputFilter`：
 
 | 规则 | 条件 | 默认阈值 |
 |---|---|---|
+| `person_present` | 报告里 `person=true`（画面有人），整条丢弃，不论物种结果 | 开关 `dropPersonAlways` |
+| `non_bird_name` | 返回的 name 是非鸟动物英文名（squirrel/snake/rat/thief 等），且解析不到 AviList 鸟类 | 词表 `nonBirdNameTerms` |
 | `low_confidence_species` | 物种级结果 confidence 低于阈值 | `< 0.5` |
 | `high_confidence_genus` | `Uncertain <属> species` 属级结果 confidence 达到阈值 | `>= 0.5` |
+
+`Unknown` / `No Bird` 不受置信度规则过滤；真实鸟名（如 `Squirrel Cuckoo`）能解析到 AviList，不会被 `non_bird_name` 误杀。
 
 命中时：
 

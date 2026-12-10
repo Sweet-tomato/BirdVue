@@ -9,48 +9,83 @@ from output_filter import dirty_result_reasons  # noqa: E402
 
 SETTINGS = {
     "enabled": True,
+    "dropPersonAlways": True,
     "lowConfidenceSpeciesThreshold": 0.5,
     "highConfidenceGenusThreshold": 0.5,
 }
 
+AVILIST_BIRDS = {"Squirrel Cuckoo", "Snakebird", "Rat Falcon"}
 
-def result(name, confidence, categories="Some species"):
+
+def resolver(name):
+    return {"stableId": "avibase-test"} if name in AVILIST_BIRDS else None
+
+
+def result(name, confidence, person=False, categories="Some species"):
     return {
         "report": {
             "name": name,
             "categories": categories,
             "confidence": confidence,
+            "person": person,
         }
     }
 
 
 class OutputFilterTests(unittest.TestCase):
     def test_low_confidence_species_dropped(self):
-        reasons = dirty_result_reasons(result("House Sparrow", 0.35), SETTINGS)
+        reasons = dirty_result_reasons(result("House Sparrow", 0.35), SETTINGS, resolver)
         self.assertEqual([item["rule"] for item in reasons], ["low_confidence_species"])
 
     def test_species_at_threshold_kept(self):
-        self.assertEqual(dirty_result_reasons(result("House Sparrow", 0.5), SETTINGS), [])
-        self.assertEqual(dirty_result_reasons(result("House Sparrow", 0.9), SETTINGS), [])
+        self.assertEqual(dirty_result_reasons(result("House Sparrow", 0.5), SETTINGS, resolver), [])
+        self.assertEqual(dirty_result_reasons(result("House Sparrow", 0.9), SETTINGS, resolver), [])
 
     def test_low_confidence_genus_kept(self):
         self.assertEqual(
-            dirty_result_reasons(result("Uncertain Poecile species", 0.4, "Poecile"), SETTINGS),
+            dirty_result_reasons(
+                result("Uncertain Poecile species", 0.4, categories="Poecile"),
+                SETTINGS,
+                resolver,
+            ),
             [],
         )
 
     def test_high_confidence_genus_dropped(self):
-        reasons = dirty_result_reasons(result("Uncertain Baeolophus species", 0.85, "Baeolophus"), SETTINGS)
+        reasons = dirty_result_reasons(
+            result("Uncertain Baeolophus species", 0.85, categories="Baeolophus"),
+            SETTINGS,
+            resolver,
+        )
         self.assertEqual([item["rule"] for item in reasons], ["high_confidence_genus"])
 
     def test_generic_results_kept(self):
         for name in ("Unknown", "Unknown Bird", "No Bird"):
-            self.assertEqual(dirty_result_reasons(result(name, 0.95), SETTINGS), [])
+            self.assertEqual(dirty_result_reasons(result(name, 0.95), SETTINGS, resolver), [])
 
     def test_disabled_keeps_everything(self):
         settings = dict(SETTINGS, enabled=False)
-        self.assertEqual(dirty_result_reasons(result("House Sparrow", 0.1), settings), [])
-        self.assertEqual(dirty_result_reasons(result("Uncertain Pica species", 0.9), settings), [])
+        self.assertEqual(dirty_result_reasons(result("House Sparrow", 0.1), settings, resolver), [])
+        self.assertEqual(dirty_result_reasons(result("Uncertain Pica species", 0.9), settings, resolver), [])
+        self.assertEqual(dirty_result_reasons(result("Squirrel", 0.9), settings, resolver), [])
+
+    def test_person_always_dropped(self):
+        for name in ("No Bird", "Unknown Bird", "House Sparrow"):
+            reasons = dirty_result_reasons(result(name, 0.95, person=True), SETTINGS, resolver)
+            self.assertEqual([item["rule"] for item in reasons], ["person_present"])
+
+    def test_person_flag_off_keeps_result(self):
+        settings = dict(SETTINGS, dropPersonAlways=False)
+        self.assertEqual(dirty_result_reasons(result("No Bird", 0.95, person=True), settings, resolver), [])
+
+    def test_non_bird_names_dropped(self):
+        for name in ("Squirrel", "Eastern Gray Squirrel", "Snake", "Rat", "Food Thief", "老鼠", "蛇"):
+            reasons = dirty_result_reasons(result(name, 0.9), SETTINGS, resolver)
+            self.assertEqual([item["rule"] for item in reasons], ["non_bird_name"], name)
+
+    def test_bird_names_with_animal_words_kept(self):
+        for name in AVILIST_BIRDS:
+            self.assertEqual(dirty_result_reasons(result(name, 0.9), SETTINGS, resolver), [], name)
 
 
 if __name__ == "__main__":
