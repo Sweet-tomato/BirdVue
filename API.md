@@ -74,6 +74,21 @@ Authorization: Bearer <BIRD_API_KEY>
 - 豆包复核会收到设备坐标与“候选池已按本地鸟类过滤”的说明；若图像明显不是本地鸟，豆包可以在 `outsideCandidates` 中提出池外物种，程序校验 AviList 后仍可采纳，审计字段 `review.openSetProposal.geoFilterBypassed=true`、`meta.openSetEscape.geoFilterBypassed=true`。提案物种还必须落在本地 BioCLIP 前 `openSetEscape.proposalMaximumBioCLIPRank`（当前 10）名内，否则以 `proposal_outside_bioclip_top_rank` 拒绝。
 - 完成态顶层保持 14 字段业务契约，`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
 
+#### 结果质量过滤（outputFilter）
+
+服务端返回前会丢弃两类“脏结果”，规则见 `config/pipeline_config.json` 的 `outputFilter`：
+
+| 规则 | 条件 | 默认阈值 |
+|---|---|---|
+| `low_confidence_species` | 物种级结果 confidence 低于阈值 | `< 0.5` |
+| `high_confidence_genus` | `Uncertain <属> species` 属级结果 confidence 达到阈值 | `>= 0.5` |
+
+命中时：
+
+- 同步 `POST /v1/identify`：返回 **422**，`detail = {"code": "dirty_result", "reasons": [{rule, name, confidence, threshold}]}`。
+- 异步 `POST /v1/jobs`：任务状态记为 `filtered`，**不发送 callbackUrl 回调**；`GET /v1/results/{id}` 返回 422 + 同样的 `dirty_result` 原因。
+- `Unknown` / `No Bird` 结果不受该规则过滤；命中结果不会写 `result.json`，只写 `filtered.json` 供排查。
+
 #### 音频识别（独立服务）
 
 本接口只处理图片，不接受 `audioUrls`（传入会被忽略）。听音识鸟是独立服务，见第 7 节。

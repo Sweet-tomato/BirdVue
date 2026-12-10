@@ -50,6 +50,7 @@ from api._common import (  # noqa: E402
 )
 from bioclip25_runtime import load_runtime as load_bundle_runtime, bundle_stats  # noqa: E402
 from doubao_report import REQUIRED_FIELDS as BUSINESS_FIELDS  # noqa: E402
+from output_filter import dirty_result_reasons  # noqa: E402
 from state_store import build_store  # noqa: E402
 
 CONFIG = Path(os.environ.get("BIRD_CONFIG", SERVICE_ROOT / "config" / "pipeline_config.json"))
@@ -701,6 +702,23 @@ async def _worker(app: FastAPI):
                 )
             log.info("result_ready requestId=%s kind=jobs result=%s",
                      request_id, json.dumps(job["result"], ensure_ascii=False))
+            output_filter = (app.state.runtime[1]._pipeline_config or {}).get("outputFilter") or {}
+            dirty_reasons = dirty_result_reasons(job["result"], output_filter)
+            if dirty_reasons:
+                job["dirtyReasons"] = dirty_reasons
+                job["result"] = None
+                job["prepared"] = None
+                job["status"] = "filtered"
+                job["updatedAt"] = time.time()
+                _persist(paths[0].parent, "filtered.json", {
+                    "requestId": request_id,
+                    "status": "filtered",
+                    "reasons": dirty_reasons,
+                    "finishedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+                })
+                log.warning("dirty_result_filtered requestId=%s kind=jobs reasons=%s",
+                            request_id, json.dumps(dirty_reasons, ensure_ascii=False))
+                continue
             job["status"] = "done"
             job["prepared"] = None
             job["updatedAt"] = time.time()
@@ -824,6 +842,15 @@ async def identify(
             )
             log.info("result_ready requestId=%s kind=identify result=%s",
                      request_id, json.dumps(result, ensure_ascii=False))
+            output_filter = (app.state.runtime[1]._pipeline_config or {}).get("outputFilter") or {}
+            dirty_reasons = dirty_result_reasons(result, output_filter)
+            if dirty_reasons:
+                log.warning("dirty_result_filtered requestId=%s kind=identify reasons=%s",
+                            request_id, json.dumps(dirty_reasons, ensure_ascii=False))
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": "dirty_result", "reasons": dirty_reasons},
+                )
             return result
     finally:
         _drop_request_dir(paths)
@@ -859,7 +886,7 @@ async def create_job_async(
         "createdAt": time.time(), "updatedAt": time.time(),
         "dir": str(directory), "imageUrls": list(urls),
         "paths": [], "frameCount": len(urls), "local": None, "prepared": None,
-        "callbackUrl": callback_url,
+        "callbackUrl": callback_url, "dirtyReasons": None,
         "submit": submit_meta, "headers": header_meta, "result": None, "error": None,
     }
     try:
@@ -889,10 +916,17 @@ async def get_result(request: Request, request_id: str,
     # 短时轮询：未完成时等待一小段时间后返回当前状态；调用方按 pollAfterMs 继续轮询
     # 或使用 callbackUrl 接收终态，避免单个请求长期占用连接。
     deadline = time.time() + _LONGPOLL_SECONDS
-    while job["status"] not in ("done", "error") and time.time() < deadline:
+    while job["status"] not in ("done", "error", "filtered") and time.time() < deadline:
         await asyncio.sleep(0.3)
         # TrackedJob 是快照，必须重新取一次才能看到后台写入的状态。
         job = app.state.jobs.get(request_id) or job
+    if job["status"] == "filtered":
+        log.info("result_fetch requestId=%s status=filtered waitMs=%d remote=%s",
+                 request_id, int((time.time() - started) * 1000), remote)
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "dirty_result", "reasons": job.get("dirtyReasons") or []},
+        )
     if job["status"] == "done":
         # 完成态直接返回最终结果，结构与 /v1/identify 完全一致（status=ok）。
         response = JSONResponse(status_code=200, content=job["result"])

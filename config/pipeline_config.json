@@ -47,6 +47,12 @@
     "forceCandidate": true,
     "forceAllowsUnknown": true
   },
+  "outputFilter": {
+    "enabled": true,
+    "lowConfidenceSpeciesThreshold": 0.5,
+    "highConfidenceGenusThreshold": 0.5,
+    "note": "2026-12-10: dirty-result gate before returning to callers. Species-level results with confidence < lowConfidenceSpeciesThreshold and 'Uncertain <Genus> species' results with confidence >= highConfidenceGenusThreshold are dropped as dirty. Sync /v1/identify returns 422 dirty_result with reasons; async jobs are marked filtered, skip callbackUrl delivery and polling returns 422. Unknown / No Bird results are not filtered by this gate."
+  },
   "supplementalCandidates": {
     "catalog": "AviList-v2025b-missing-640",
     "embeddingMethod": "normalize_each_prompt_then_mean_then_normalize",

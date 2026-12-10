@@ -3,6 +3,19 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 结果质量过滤：低置信度物种 / 高置信度属级结果整条丢弃
+
+背景：返回给业务服务端的结果里混有低置信度物种结论，以及 `Uncertain <属> species` 却给高置信度的结果。要求按两类规则整条丢弃，不返回给服务端。
+
+改动：
+
+- 新增 `pipeline/output_filter.py`：`dirty_result_reasons(result, settings)`，规则 `low_confidence_species`（物种级 confidence < 0.5）与 `high_confidence_genus`（`Uncertain <属> species` 且 confidence ≥ 0.5）；`Unknown` / `No Bird` 不过滤。
+- `config/pipeline_config.json` 新增 `outputFilter`（enabled、两个阈值）。
+- `api/bird_frames_service.py`：
+  - 同步 `/v1/identify` 命中返回 422 `{"code":"dirty_result","reasons":[...]}`。
+  - 异步 `/v1/jobs` 命中后任务状态记 `filtered`，不写 `result.json`、不发送 callbackUrl 回调，只写 `filtered.json`；`/v1/results/{id}` 返回 422 + 原因。
+- `API.md` 新增结果质量过滤说明；新增 `tests/test_output_filter.py` 6 个用例。
+
 ## 2026-12-10 B 提案限制本地 BioCLIP Top10
 
 背景：B 通路（豆包自报 `outsideCandidates`）此前可提任意 AviList 物种，容易被屏幕翻拍、幻视或相似种带偏。要求：B 提案物种必须落在本地 BioCLIP 前 10 名才可通过。
