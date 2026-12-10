@@ -3,6 +3,20 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 修复 local_direct 置信度恒为 0.0
+
+背景：重跑报告里 `local_direct` 的物种结果 confidence 全是 0.0，被新加的 `low_confidence_species` 规则误判为脏数据丢弃。
+
+原因：`local_identified_report` 只读 `calibration.selectedPrecision`，而配置里只有 `targetPrecision`，取不到就落到 0.0；62 个重跑事件里有 18 个 local_direct 因此被误丢。
+
+改动：
+
+- `pipeline/bird_cli.py`：`selectedPrecision` 缺失时回退 `targetPrecision`，本地直通置信度恢复 0.95。
+- `config/pipeline_config.json`：`localDecision.calibration.selectedPrecision=0.95` 显式写出。
+- 新增 `tests/test_local_confidence.py` 3 个用例；全套 131 个单测通过。
+
+修复后重跑数据里脏数据从 23 条降到约 6 条（剩余为 4 条 open-set 推翻候选封顶 0.4、1 条豆包低置信、1 条 person）。
+
 ## 2026-12-10 松鼠（偷吃贼）事件放行
 
 背景：帧级鸟检测门禁会把松鼠访问事件直接丢掉。检测器只认鸟（松鼠不在 COCO 类里），但场景路由有松鼠提示，原阈值 0.5 太高，实测历史松鼠事件 squirrelScore 只有 0.14–0.24。

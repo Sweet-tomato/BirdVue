@@ -1025,6 +1025,11 @@ def local_identified_report(local_result):
     report = base_boss_report(local_result["qualityScore"])
     calibration = local_result["risk"]["calibration"] or {}
     empirical_precision = calibration.get("selectedPrecision")
+    if empirical_precision is None:
+        # Config only carries targetPrecision today; without the fallback the
+        # local-direct confidence was 0.0 and every such result was dropped by
+        # the low-confidence dirty filter.
+        empirical_precision = calibration.get("targetPrecision")
     report.update({
         "canIdentify": True,
         "describe": "Original and focused BioCLIP views passed the calibrated local decision policy.",

@@ -40,7 +40,8 @@
     "calibration": {
       "status": "margin_threshold_from_20261121_batch",
       "targetPrecision": 0.95,
-      "note": "margin(top1-top2) threshold 0.05 from 293-event batch: correct p50=0.093, wrong p50=0.048. Quality-score gate removed (no discriminative power: 39/63 wrong cases scored >=80). Raw similarity threshold not used (wrong-case median 0.501 overlaps correct-case distribution)."
+      "note": "margin(top1-top2) threshold 0.05 from 293-event batch: correct p50=0.093, wrong p50=0.048. Quality-score gate removed (no discriminative power: 39/63 wrong cases scored >=80). Raw similarity threshold not used (wrong-case median 0.501 overlaps correct-case distribution).",
+      "selectedPrecision": 0.95
     }
   },
   "region": {
