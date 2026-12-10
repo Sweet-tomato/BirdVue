@@ -34,5 +34,32 @@ class FrameGateTests(unittest.TestCase):
         self.assertEqual(status["indexes"], [])
 
 
+    def test_squirrel_hint_passes_all_frames(self):
+        data = {
+            "frameFocus": [{"score": 0.0}, {"score": 0.0}, {"score": 0.0}],
+            "sceneRouter": {"birdScore": 0.1, "squirrelScore": 0.8},
+        }
+        status = frame_gate_decision(data, {"enabled": True})
+        self.assertEqual(status["indexes"], [0, 1, 2])
+        self.assertEqual(status["reason"], "squirrel_passthrough")
+
+    def test_squirrel_hint_below_margin_keeps_dropped(self):
+        data = {
+            "frameFocus": [{"score": 0.0}],
+            "sceneRouter": {"birdScore": 0.48, "squirrelScore": 0.5},
+        }
+        status = frame_gate_decision(data, {"enabled": True})
+        self.assertEqual(status["indexes"], [])
+        self.assertEqual(status["reason"], "no_bird_frames")
+
+    def test_allow_squirrel_can_be_disabled(self):
+        data = {
+            "frameFocus": [{"score": 0.0}],
+            "sceneRouter": {"birdScore": 0.1, "squirrelScore": 0.9},
+        }
+        status = frame_gate_decision(data, {"enabled": True, "allowSquirrel": False})
+        self.assertEqual(status["indexes"], [])
+        self.assertEqual(status["reason"], "no_bird_frames")
+
 if __name__ == "__main__":
     unittest.main()

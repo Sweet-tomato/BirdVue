@@ -3,6 +3,17 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 松鼠（偷吃贼）事件放行
+
+背景：帧级鸟检测门禁会把松鼠访问事件直接丢掉。检测器只认鸟（松鼠不在 COCO 类里），但场景路由有松鼠提示，原阈值 0.5 太高，实测历史松鼠事件 squirrelScore 只有 0.14–0.24。
+
+改动：
+
+- `frame_gate_decision` 增加 `squirrelHint`：无鸟检测但 `squirrelScore ≥ 0.15` 且领先 `birdScore ≥ 0.05` 时，仍传全部帧给豆包，`reason=squirrel_passthrough`；豆包提示词追加“检测器未发现鸟，请如实填写 squirrel/animal 字段”。
+- 配置新增 `frameGate.squirrelMinimumScore=0.15`、`frameGate.squirrelMargin=0.05`、`frameGate.allowSquirrel=true`。
+- 实测（50 松鼠事件 / 105 无鸟事件 / 50 物种事件）：0.15 阈值下松鼠事件 44/50 被提示放行，另有 41/50 本来就被检测器误报为鸟而通过；无鸟事件误放行 4/105；物种事件 0 误触发。
+- 测试新增 3 个用例，全套 128 个单测通过。
+
 ## 2026-12-10 帧级鸟检测预过滤：只把有鸟的帧传给豆包
 
 背景：YOLOX 原始输出是 COCO 80 类，但代码只解码鸟类；历史 No Bird 事件里仍有大量豆包调用。要求先用检测器判断哪帧有鸟，只传有鸟的帧，没鸟的事件不调豆包。

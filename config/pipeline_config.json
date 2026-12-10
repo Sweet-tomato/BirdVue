@@ -162,6 +162,9 @@
     "enabled": true,
     "minimumFrameScore": 0.05,
     "dropWhenNoBird": true,
-    "note": "2026-12-10: per-frame bird-detector gate. Only frames with detector score >= minimumFrameScore are sent to Doubao (1-3 frames). When no frame has a detected bird the Doubao call is skipped and the event is dropped (decisionSource=local_detection_gate_no_bird, outputFilter.dropNoBirdFrames). Threshold 0.05: in a 200-event sample this skipped ~80% of No Bird events and missed ~4% of species events."
+    "note": "2026-12-10: per-frame bird-detector gate. Only frames with detector score >= minimumFrameScore are sent to Doubao (1-3 frames). When no frame has a detected bird but the scene-router squirrel hint fires (squirrelScore >= squirrelMinimumScore and squirrelScore - birdScore >= squirrelMargin), the event still passes with all frames so Doubao can report squirrel/animal flags; otherwise Doubao is skipped and the event is dropped (decisionSource=local_detection_gate_no_bird, outputFilter.dropNoBirdFrames). Measured on 50 squirrel events / 105 no-bird events / 50 species events: threshold 0.15 with margin 0.05 passes 44/50 squirrel events (plus 41/50 already caught by bird detection), leaks 4/105 no-bird events, and never fires on species events.",
+    "allowSquirrel": true,
+    "squirrelMinimumScore": 0.15,
+    "squirrelMargin": 0.05
   }
 }

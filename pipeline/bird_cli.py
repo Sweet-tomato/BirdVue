@@ -72,6 +72,8 @@ ZOOM_LEVELS = ((0.55, 0.20), (0.34, 0.20))
 ROUTER_SQUIRREL_MARGIN = 0.06
 ROUTER_SQUIRREL_SCORE = 0.50
 ROUTER_WEAK_BIRD_DETECTION = 0.10
+SQUIRREL_PASSTHROUGH_SCORE = 0.15
+SQUIRREL_PASSTHROUGH_MARGIN = 0.05
 
 
 
@@ -1659,6 +1661,7 @@ def prepare_local(image_path, runtime, region=None, use_crop=True,
     )
     config = runtime[1]._pipeline_config
     frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
+    local_result["frameGate"] = frame_gate
     event_images = None
     event_focus_crops = []
     if (
@@ -1778,27 +1781,55 @@ def frame_gate_decision(local_result, settings):
 
     ``indexes`` lists the frames whose detector score reaches
     ``minimumFrameScore``; those are the only frames sent to the review model.
-    When enabled with no index, the event has no detected bird and the caller
-    should skip the VLM call (and optionally drop the event).
+    When no frame has a detected bird, the scene router squirrel hint can still
+    pass the event through (``allowSquirrel``): the detector only fires on
+    birds, so a feeder squirrel visit would otherwise never reach the VLM.
+    With neither signal, the caller skips the VLM call (and may drop the event).
     """
     settings = settings or {}
     frame_focus = (local_result or {}).get("frameFocus") or []
     scores = [float((meta or {}).get("score") or 0.0) for meta in frame_focus]
     enabled = bool(settings.get("enabled", False))
     minimum = float(settings.get("minimumFrameScore", DETECTION_THRESHOLD))
+    router = (local_result or {}).get("sceneRouter") or {}
+    raw_squirrel = router.get("squirrelScore")
+    raw_bird = router.get("birdScore")
+    squirrel_score = float(raw_squirrel) if isinstance(raw_squirrel, (int, float)) else None
+    bird_score = float(raw_bird) if isinstance(raw_bird, (int, float)) else 0.0
+    squirrel_minimum = float(
+        settings.get("squirrelMinimumScore", SQUIRREL_PASSTHROUGH_SCORE)
+    )
+    squirrel_margin = float(settings.get("squirrelMargin", SQUIRREL_PASSTHROUGH_MARGIN))
+    squirrel_hint = bool(
+        settings.get("allowSquirrel", True)
+        and squirrel_score is not None
+        and squirrel_score >= squirrel_minimum
+        and squirrel_score - bird_score >= squirrel_margin
+    )
     if not enabled:
         return {
             "enabled": False,
             "indexes": list(range(len(scores))),
             "scores": scores,
             "minimumFrameScore": minimum,
+            "squirrelHint": squirrel_hint,
+            "reason": "disabled",
         }
     indexes = [index for index, score in enumerate(scores) if score >= minimum]
+    if indexes:
+        reason = "bird_frames"
+    elif squirrel_hint:
+        indexes = list(range(len(scores)))
+        reason = "squirrel_passthrough"
+    else:
+        reason = "no_bird_frames"
     return {
         "enabled": True,
         "indexes": indexes,
         "scores": scores,
         "minimumFrameScore": minimum,
+        "squirrelHint": squirrel_hint,
+        "reason": reason,
     }
 
 
@@ -1935,6 +1966,7 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
     if review_mode not in {"auto", "on", "off"}:
         raise ValueError("review_mode 必须是 auto、on 或 off。")
     frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
+    local_result["frameGate"] = frame_gate
     if frame_gate["enabled"] and not frame_gate["indexes"]:
         report = uncertain_report(local_result, "detection_gate_no_bird")
         doubao_meta = {

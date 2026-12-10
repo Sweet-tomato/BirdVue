@@ -1830,6 +1830,16 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             "返回报告与审核证据，保留共存的 animal/person 布尔字段。"
         )
         content = [{"type": "input_text", "text": user_instruction}]
+        gate = (local_result or {}).get("frameGate") or {}
+        if gate.get("reason") == "squirrel_passthrough":
+            content.append({
+                "type": "input_text",
+                "text": (
+                    "Detector found no bird, but the scene router suggests a squirrel or other "
+                    "non-bird animal may be present. Judge honestly and fill squirrel/person/animal; "
+                    "return no_bird only when no bird is visible."
+                ),
+            })
         for index, image in enumerate(event_images):
             label = (
                 "事件帧 1（原图，整体场景）："

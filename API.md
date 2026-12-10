@@ -102,8 +102,9 @@ Authorization: Bearer <BIRD_API_KEY>
 | 3 帧都有鸟 | 传 3 帧 |
 | 只有 1–2 帧有鸟 | 只传有鸟的帧，提示词按实际帧数标注 |
 | 3 帧都没有鸟 | 不调用豆包，事件按 `outputFilter.dropNoBirdFrames` 丢弃（同步 422 `no_bird_frames`，异步 `filtered` 不回调） |
+| 3 帧无鸟，但场景路由提示松鼠 | 仍然传帧给豆包，让它如实报告 `squirrel` / `animal` 字段（`squirrelScore ≥ 0.15` 且领先 `birdScore ≥ 0.05`） |
 
-配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）。阈值越低越不容易漏鸟，但省下的豆包调用越少。
+配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）。阈值越低越不容易漏鸟，但省下的豆包调用越少。
 
 #### 音频识别（独立服务）
 
