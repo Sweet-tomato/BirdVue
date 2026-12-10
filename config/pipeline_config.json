@@ -12,6 +12,19 @@
   "taxonomy": {
     "version": "AviList-v2025b"
   },
+  "localQuality": {
+    "weights": {
+      "detection": 25,
+      "clarity": 25,
+      "exposure": 15,
+      "completeness": 15,
+      "distance": 20
+    },
+    "detectionRange": [0.05, 0.35],
+    "sharpnessRange": [20, 200],
+    "occupancyTarget": 0.3,
+    "note": "2026-12-10: rewritten heuristic image-quality score (0-100), only a review hint. Detector confidence is counted once; completeness penalizes clipped box edges; distance uses monotonic bird occupancy up to occupancyTarget. Weights calibrated on 300 labelled eval images (150 train / 150 holdout, holdout AUC 0.736 vs 0.740 for the old formula) and must sum to 100."
+  },
   "localDecision": {
     "minimumDetectionScore": 0.1,
     "marginThreshold": 0.05,

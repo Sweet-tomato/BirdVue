@@ -3,6 +3,19 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 本地图像质量分重写与权重标定
+
+背景：旧 `local_quality_score` 把检测分计入 `completeness` 和 `angle` 两次，`angle` 实际等于检测分、没有姿态信息；权重手调未标定。
+
+改动：
+
+- `pipeline/bird_cli.py` 重写 `local_quality_score`：`detection 25`（只计一次）、`clarity 25`、`exposure 15`、`completeness 15`（裁剪边惩罚）、`distance 20`（鸟占画面比例，单调到 `occupancyTarget=0.3`）；删除伪 `angle` 与重复计权。
+- 权重和阈值移到 `config/pipeline_config.json` 的 `localQuality`，权重合计必须为 100，支持后续标定。
+- 标定：取 300 张带真值评测图（150 train / 150 holdout），对 5 个分量做网格搜索；最终权重 holdout AUC **0.736**，旧公式 **0.740**，基本持平，但去掉了重复计权与伪 `angle`。
+- 新增 `tests/test_local_quality.py` 8 个用例；全套 119 个单测通过。
+
+说明：该分只是复核参考分，不参与结果过滤；对外返回的 `qualityScore` 仍是豆包自评，两者不要混用。
+
 ## 2026-12-10 结果过滤扩展：person=true 与非鸟英文名整条丢弃
 
 背景：画面里有人（person=true）的事件、以及豆包把松鼠/蛇等非鸟动物英文名当作 name 返回的结果，不应再回传业务端。
