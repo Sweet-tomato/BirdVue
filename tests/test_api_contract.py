@@ -51,8 +51,8 @@ class FinalResultEnvelopeTest(unittest.TestCase):
                 "frameCount", "latencyMs", "canIdentify", "bird",
                 "scientificName", "commonName", "confidence", "report", "meta"]
     META_KEYS = ["decisionSource", "reviewMode", "reviewTrigger", "latencyMs",
-                 "qualityScore", "localQualityScore", "sceneRoute", "top5",
-                 "review", "traits", "geographicPrior", "knowledgeGraph",
+                 "qualityScore", "localQualityScore", "sceneRoute", "frameGate",
+                 "top5", "review", "traits", "geographicPrior", "knowledgeGraph",
                  "usage", "vlmStatus", "error"]
 
     def build(self):

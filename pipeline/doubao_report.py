@@ -101,6 +101,7 @@ def review_schema(
     outside_scientific_names=None,
     force_candidate=False,
     force_allows_unknown=False,
+    proposal_minimum_features=2,
 ):
     if not 1 <= int(max_candidates) <= 5:
         raise ValueError("max_candidates must be between 1 and 5.")
@@ -144,7 +145,6 @@ def review_schema(
         scientific_name_schema = {"type": "string"}
         if outside_scientific_names:
             scientific_name_schema["enum"] = list(outside_scientific_names)
-        review_required.append("outsideCandidates")
         review_properties["outsideCandidates"] = {
             "type": "array",
             "maxItems": 2,
@@ -164,7 +164,7 @@ def review_schema(
                     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                     "observedFeatureEvidence": {
                         "type": "array",
-                        "minItems": 1,
+                        "minItems": int(proposal_minimum_features),
                         "maxItems": 6,
                         "items": {"type": "string"},
                     },
@@ -535,7 +535,6 @@ def challenge_candidate_context(local_result, existing_candidates, settings):
             "scientificName": row["scientificName"],
             "commonName": row["commonName"],
             "genus": row["genus"],
-            "sources": row["challengeSources"],
         }
         for row in selected
     ]
@@ -1740,7 +1739,7 @@ Challenge rule: a final answer is still restricted to the supplied candidate slo
         f"Requires at least {local_result['pipelineConfig']['reviewMinimumSupportingFeatures']} visibly supporting, species-specific diagnostic features."
     )
     system_static = (
-        """输出保持精炼：说明性文字不超过 40 个英文单词，notes 不超过 2 句，healthDescription 不超过 25 个英文单词；八项特征与诊断性判定仍须完整给出，不得省略证据。
+        """输出保持精炼：说明性文字不超过 40 个英文单词，notes 不超过 2 句，healthDescription 不超过 25 个英文单词；八项特征与诊断性判定仍须完整给出，不得省略证据；不可观察项 status/diagnosticity 填 unobservable，detail 可为空字符串。
 你是专业的鸟类图像审核代理。所有说明性文字必须使用英文，以确保下游契约不变。
 你必须独立评估鉴定可用性并给出 qualityScore（0-100 整数）：
 看不到鸟头（背对镜头、头部完全遮挡、只有躯干或局部身体）为 0-49；
@@ -1857,9 +1856,11 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         user_instruction = (
             "先检查原图，再将焦点图仅作为辅助证据。返回报告与审核证据。"
         )
+    gate = (local_result or {}).get("frameGate") or {}
     if event_images is not None:
+        crop_count = len([crop for crop in (event_focus_crops or ()) if isinstance(crop, Image.Image)])
         user_instruction = (
-            "这是同一相机事件的多帧画面：最多 3 张原图，以及最多 2 张鸟体特写（由检测框裁剪），"
+            f"这是同一相机事件的多帧画面：共 {len(event_images)} 张原图、{min(crop_count, 2)} 张鸟体特写（由检测框裁剪），"
             "通常为同一个体的不同姿态。"
             "除非明显显示不同个体（例如不同的目标动物），否则按同一只鸟处理。"
             "先独立观察每张原图与每张特写，再合并该个体跨帧的直接可见证据：某帧隐藏或遮挡的特征可能在另一帧清晰可见，应以最清晰帧为准。"
@@ -1871,7 +1872,6 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             "返回报告与审核证据，保留共存的 animal/person 布尔字段。"
         )
         content = [{"type": "input_text", "text": user_instruction}]
-        gate = (local_result or {}).get("frameGate") or {}
         if gate.get("reason") == "squirrel_passthrough":
             content.append({
                 "type": "input_text",
@@ -1898,10 +1898,19 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 {"type": "input_image", "image_url": image_data_url(crop, 900, 92), "detail": "high"},
             ])
     else:
-        content = [
-            {"type": "input_text", "text": user_instruction},
-            {"type": "input_image", "image_url": image_data_url(original_image, 1024, 88), "detail": "high" if mode == "scene_only" or focus_image is None else "low"},
-        ]
+        content = [{"type": "input_text", "text": user_instruction}]
+        if gate.get("reason") == "squirrel_passthrough":
+            content.append({
+                "type": "input_text",
+                "text": (
+                    "Detector found no bird, but the scene router suggests a squirrel or other "
+                    "non-bird animal may be present. Judge honestly and fill squirrel/person/animal; "
+                    "return no_bird only when no bird is visible."
+                ),
+            })
+        content.append(
+            {"type": "input_image", "image_url": image_data_url(original_image, 1024, 88), "detail": "high" if mode == "scene_only" or focus_image is None else "low"}
+        )
     if event_images is None and focus_image is not None:
         content.extend([
             {"type": "input_text", "text": "这是自动检测的鸟类裁剪图，可能有误，请与原图交叉核对。"},
@@ -1950,6 +1959,9 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                     ),
                     force_candidate=force_candidate,
                     force_allows_unknown=force_allows_unknown,
+                    proposal_minimum_features=int(
+                        escape_settings.get("proposalMinimumVisibleFeatures", 2)
+                    ),
                 ),
                 "strict": True,
             }

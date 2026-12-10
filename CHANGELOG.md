@@ -3,6 +3,22 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 复核提示词与逻辑收尾修复
+
+背景：审计复核链路时列出的提示词/逻辑问题，逐项收尾。
+
+改动：
+
+- `outsideCandidates` 从 schema required 列表移除：模型漏字段不再导致整次校验失败，缺失时按“无提案”处理。
+- `observedFeatureEvidence` 的 `minItems` 改为跟随 `proposalMinimumVisibleFeatures`（2），与程序门槛对齐。
+- 提示词允许不可观察特征 `detail` 为空字符串，减少遮挡场景虚构细节的压力。
+- challenge 提示不再暴露候选来源（`sources`），与“scores hidden”保持一致。
+- 多帧提示注入实际原图/特写数量（1–3 帧），不再写死“最多 3 张”。
+- 单帧事件也追加松鼠放行提示（之前只有多帧分支有）。
+- API `meta` 增加 `frameGate`（门禁原因、逐帧分数、发送帧索引），便于排查。
+- 删除死配置 `frameGate.dropWhenNoBird`（实际由 `outputFilter.dropNoBirdFrames` 控制）。
+- 更新 `test_api_contract` 的 `META_KEYS`；全套 136 个单测通过。
+
 ## 2026-12-10 B 提案改为置信度门槛，迷鸟单独放行
 
 背景：B 提案没有自己的置信度字段，程序只能按证据条数/排名收，再用 0.5/0.4 封顶输出；封顶后又被低置信度脏数据规则丢弃，等于白做。要求：允许豆包提池外物种，但置信度够高才放行；本地池外的迷鸟要保住。

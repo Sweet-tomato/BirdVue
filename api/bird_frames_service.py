@@ -156,6 +156,7 @@ def _final_result(output: dict[str, Any], *, request_id: str,
             "qualityScore": report.get("qualityScore"),
             "localQualityScore": doubao.get("localQualityScore"),
             "sceneRoute": (local.get("sceneRouter") or {}).get("route"),
+            "frameGate": meta.get("frameGate"),
             "top5": _top5_names(local),
             "review": {
                 "decision": review.get("decision"),
