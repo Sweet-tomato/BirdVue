@@ -18,6 +18,10 @@ from knowledge_graph_runtime import (
     knowledge_graph_hint_section,
 )
 
+import logging
+
+log = logging.getLogger("bird.doubao")
+
 
 ENV_SOURCE = Path(os.environ.get("BIRD_ENV_FILE", "/nonexistent"))
 DEFAULT_MODEL = "doubao-seed-2-0-lite-260428"
@@ -762,6 +766,16 @@ def build_open_set_single_pass_local_result(local_result, settings):
         *copy.deepcopy(_escape_keep_trait_aware(existing, keep_count, local_result)),
         *copy.deepcopy(injected),
     ]
+
+    def slot_hash(row):
+        value = 2166136261
+        for byte in str(row.get("stableId") or "").encode("utf-8"):
+            value = ((value ^ byte) * 16777619) & 0xFFFFFFFF
+        return value
+
+    # Neutral stable-id ordering: the injected candidate must not always sit in
+    # the last slot, otherwise the "no positional bias" prompt claim is false.
+    expanded.sort(key=lambda row: (slot_hash(row), str(row.get("stableId") or "")))
     for rank, row in enumerate(expanded, 1):
         row["rank"] = rank
 
@@ -1705,7 +1719,22 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
         )
     else:
         comparison_rule = "First form an independent broad-family judgment, then verify the leading candidates against directly visible morphology. "
-    candidate_section = "Allowed local candidates (potentially wrong; never accept without visual support):\n" + json.dumps(candidates, ensure_ascii=False) + "\n"
+    prompt_candidates = {
+        "candidateSlots": [
+            {
+                "rank": row["rank"],
+                "scientificName": row["scientificName"],
+                "commonName": row["commonName"],
+                "family": row.get("family", ""),
+                "genus": row.get("genus", ""),
+            }
+            for row in candidates["candidateSlots"]
+        ],
+        "candidateCount": candidates["candidateCount"],
+        "ordering": candidates["ordering"],
+        "scoresProvided": candidates["scoresProvided"],
+    }
+    candidate_section = "Allowed local candidates (potentially wrong; never accept without visual support):\n" + json.dumps(prompt_candidates, ensure_ascii=False) + "\n"
     reference_section, card_status = reference_hint_section(
         local_result, candidates, mode
     )
@@ -1716,19 +1745,26 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
     )
     trait_section, trait_status = candidate_trait_section(local_result, candidates)
     if allow_open_set_proposals:
-        challenge_section = (
-            "Program-supplied challenge candidates (scores hidden; comparison only; "
-            "not current output choices):\n"
-            + json.dumps(challenge_status, ensure_ascii=False, separators=(",", ":"))
-            + "\n"
-        )
-        escape_rule = f"""
-Challenge rule: a final answer is still restricted to the supplied candidate slots. Independently compare every program-supplied challenge candidate against the image, even when you currently prefer one of the supplied candidates. If a challenge candidate visibly fits better, place it in outsideCandidates while keeping the current-pass decision restricted to the original candidate slots. You may add up to {escape_settings['maximumProposals']} outsideCandidates, using only exact scientific names from the challenge pool. Each proposal must list at least {escape_settings['minimumProposalFeatures']} directly visible diagnostic features and identify at least one supplied candidate rank contradicted by the image. A challenge proposal is not a final answer and always requires a separate confirming review. Do not propose any challenge candidate when none is visibly stronger.
-"""
         shortlist_rule = (
             "You must not answer with an unlisted species; unlisted species names are allowed only "
-            "inside the non-final outsideCandidates proposal field."
+            "inside the outsideCandidates proposal field."
         )
+        if allow_confident_proposal:
+            # Confident proposals are free-form and final for this pass; the
+            # second-pass challenge list and its confirming-review rule do not
+            # apply and only add tokens/conflicting instructions.
+            challenge_section = ""
+            escape_rule = ""
+        else:
+            challenge_section = (
+                "Program-supplied challenge candidates (scores hidden; comparison only; "
+                "not current output choices):\n"
+                + json.dumps(challenge_status, ensure_ascii=False, separators=(",", ":"))
+                + "\n"
+            )
+            escape_rule = f"""
+Challenge rule: a final answer is still restricted to the supplied candidate slots. Independently compare every program-supplied challenge candidate against the image, even when you currently prefer one of the supplied candidates. If a challenge candidate visibly fits better, place it in outsideCandidates while keeping the current-pass decision restricted to the original candidate slots. You may add up to {escape_settings['maximumProposals']} outsideCandidates, using only exact scientific names from the challenge pool. Each proposal must list at least {escape_settings['minimumProposalFeatures']} directly visible diagnostic features and identify at least one supplied candidate rank contradicted by the image. A challenge proposal is not a final answer and always requires a separate confirming review. Do not propose any challenge candidate when none is visibly stronger.
+"""
     else:
         escape_rule = ""
         challenge_section = ""
@@ -1751,7 +1787,7 @@ Challenge rule: a final answer is still restricted to the supplied candidate slo
 name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名。除非直接可见，不得推断性别、年龄、羽色、健康问题、行为或标签。证据缺失时如实留空，不要编造。
 无可靠别名或亚科时不要编造。
 健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
-置信度规则：report.confidence 必须反映你对本次鉴定的真实信心（0-1），不要被任何预设档位限制。证据充分、物种特征明确为 0.8-1.0；有部分支持但仍不确定为 0.4-0.7；证据不足只是勉强匹配为 0.1-0.3；no_bird 或 reject_all 也要如实给分，不要一律填 0。review.notes 中用一句话解释你的置信度理由。
+置信度规则：report.confidence 必须反映你对本次鉴定的真实信心（0-1），不要被任何预设档位限制。证据充分、物种特征明确为 0.8-1.0；有部分支持但仍不确定为 0.5-0.7；证据不足只是勉强匹配为 0.1-0.4（低于 0.5 的物种结论会被下游过滤）；no_bird 或 reject_all 也要如实给分，不要一律填 0。review.notes 中用一句话解释你的置信度理由。
 """
         + TAG_GUIDE
     )
@@ -1933,6 +1969,27 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         ])
 
     system_dynamic = "\n".join(part for part in dynamic_parts if part)
+    section_sizes = {
+        "system_static": len(system_static),
+        "system_dynamic": len(system_dynamic),
+        "candidate": len(candidate_section),
+        "trait": len(trait_section),
+        "reference": len(reference_section),
+        "graph": len(graph_section),
+        "challenge": len(challenge_section),
+        "escape": len(escape_rule),
+        "user": sum(
+            len(str(item.get("text") or ""))
+            for item in content
+            if isinstance(item, dict)
+        ),
+    }
+    log.info(
+        "prompt_size image=%s total=%d sections=%s",
+        local_result.get("image"),
+        sum(section_sizes.values()),
+        json.dumps(section_sizes, separators=(",", ":")),
+    )
     payload = {
         "model": model,
         "input": [
