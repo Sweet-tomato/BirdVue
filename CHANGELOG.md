@@ -3,6 +3,20 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-10 帧级鸟检测预过滤：只把有鸟的帧传给豆包
+
+背景：YOLOX 原始输出是 COCO 80 类，但代码只解码鸟类；历史 No Bird 事件里仍有大量豆包调用。要求先用检测器判断哪帧有鸟，只传有鸟的帧，没鸟的事件不调豆包。
+
+改动：
+
+- `pipeline/bird_cli.py` 新增 `frame_gate_decision()`：按 `frameGate.minimumFrameScore`（默认 0.05）逐帧判定，返回应发送的帧索引；`classify` / `prepare_local` 只把命中的帧（1–3 帧）传给豆包。
+- 三帧都无检测时跳过豆包，`decisionSource=local_detection_gate_no_bird`，并在 `meta.frameGate` 记录逐帧分数。
+- `pipeline/doubao_report.py`：`event_images` 校验从“必须 3 帧”放宽到 1–3 帧。
+- `pipeline/output_filter.py` + `outputFilter.dropNoBirdFrames`：无鸟事件整条丢弃（同步 422 `no_bird_frames`，异步 `filtered` 不回调）。
+- `config/pipeline_config.json` 新增 `frameGate`；`API.md` 增加说明；新增 `tests/test_frame_gate.py` 5 个用例、过滤规则 1 个用例，全套 125 个单测通过。
+
+抽样评估（200 个历史事件）：No Bird/Unknown 事件中 80% 三帧均无检测，跳过豆包；有物种结论的事件中 96% 至少一帧有检测，阈值 0.05 下约 4% 会被误丢。
+
 ## 2026-12-10 本地图像质量分重写与权重标定
 
 背景：旧 `local_quality_score` 把检测分计入 `completeness` 和 `angle` 两次，`angle` 实际等于检测分、没有姿态信息；权重手调未标定。

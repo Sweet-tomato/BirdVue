@@ -1,4 +1,4 @@
-"""Output quality filter contract tests (no model / no network)."""
+﻿"""Output quality filter contract tests (no model / no network)."""
 import sys
 import unittest
 from pathlib import Path
@@ -83,6 +83,18 @@ class OutputFilterTests(unittest.TestCase):
             reasons = dirty_result_reasons(result(name, 0.9), SETTINGS, resolver)
             self.assertEqual([item["rule"] for item in reasons], ["non_bird_name"], name)
 
+    def test_no_bird_frames_rule(self):
+        settings = dict(SETTINGS, dropNoBirdFrames=True)
+        payload = {
+            "report": {"name": "No Bird", "confidence": 0.95},
+            "meta": {"decisionSource": "local_detection_gate_no_bird"},
+        }
+        self.assertEqual(
+            [item["rule"] for item in dirty_result_reasons(payload, settings)],
+            ["no_bird_frames"],
+        )
+        other = {"report": {"name": "No Bird", "confidence": 0.95}, "meta": {"decisionSource": "doubao_risk_review"}}
+        self.assertEqual(dirty_result_reasons(other, settings), [])
     def test_bird_names_with_animal_words_kept(self):
         for name in AVILIST_BIRDS:
             self.assertEqual(dirty_result_reasons(result(name, 0.9), SETTINGS, resolver), [], name)
@@ -90,3 +102,4 @@ class OutputFilterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -1574,8 +1574,8 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
 def create_boss_report(original_image, focus_image, local_result, quality_score, review_trigger=None, event_images=None, event_focus_crops=None, *, pass_context=None):
     if event_images is not None:
         event_images = tuple(event_images)
-        if len(event_images) != 3 or any(not isinstance(image, Image.Image) for image in event_images):
-            raise ValueError("event_images must contain exactly three PIL images.")
+        if not 1 <= len(event_images) <= 3 or any(not isinstance(image, Image.Image) for image in event_images):
+            raise ValueError("event_images must contain 1-3 PIL images.")
     api_key, base_url, model = load_config()
     # 显式 pass 上下文（优先），兼容旧私有键；新代码请只传 pass_context。
     is_second_pass = pass_context == "second_pass" or bool(local_result.get("_openSetEscapeSecondPass"))

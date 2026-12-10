@@ -1658,22 +1658,33 @@ def prepare_local(image_path, runtime, region=None, use_crop=True,
         frame_detections=frame_detections, **observation_kwargs,
     )
     config = runtime[1]._pipeline_config
+    frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
     event_images = None
-    if config.get("multiFrame", {}).get("sendAllFramesToVlm", False) and extra_frames:
+    event_focus_crops = []
+    if (
+        config.get("multiFrame", {}).get("sendAllFramesToVlm", False)
+        and extra_frames
+        and frame_gate.get("indexes")
+    ):
         from PIL import Image, ImageOps
         paths = [image_path, *[p for p in extra_frames if p is not None]]
-        if len(paths) != 3 or len({str(Path(p).resolve()) for p in paths}) != 3:
-            raise ValueError("Three-frame VLM input requires exactly three distinct frame paths")
+        if not 1 <= len(paths) <= 3 or len({str(Path(p).resolve()) for p in paths}) != len(paths):
+            raise ValueError("Event VLM input requires 1-3 distinct frame paths")
+        selected = [index for index in frame_gate["indexes"] if index < len(paths)]
+        frame_focus = (local_result.get("frameFocus") or [])
         event_images = []
-        for path in paths:
-            with Image.open(path) as raw:
+        for index in selected:
+            with Image.open(paths[index]) as raw:
                 event_images.append(ImageOps.exif_transpose(raw).convert("RGB"))
+        selected_metas = [frame_focus[index] for index in selected]
+        event_focus_crops = _event_frame_crops(event_images, {"frameFocus": selected_metas})
     return {
         "localResult": local_result,
         "original": original,
         "focus": focus,
         "eventImages": event_images,
-        "eventFocusCrops": _event_frame_crops(event_images, local_result),
+        "eventFocusCrops": event_focus_crops,
+        "frameGate": frame_gate,
         "config": config,
         "started": started,
     }
@@ -1762,6 +1773,35 @@ def detect_frame_scores(paths, runtime, include_focus=False):
     return results
 
 
+def frame_gate_decision(local_result, settings):
+    """Per-frame bird-detection gate.
+
+    ``indexes`` lists the frames whose detector score reaches
+    ``minimumFrameScore``; those are the only frames sent to the review model.
+    When enabled with no index, the event has no detected bird and the caller
+    should skip the VLM call (and optionally drop the event).
+    """
+    settings = settings or {}
+    frame_focus = (local_result or {}).get("frameFocus") or []
+    scores = [float((meta or {}).get("score") or 0.0) for meta in frame_focus]
+    enabled = bool(settings.get("enabled", False))
+    minimum = float(settings.get("minimumFrameScore", DETECTION_THRESHOLD))
+    if not enabled:
+        return {
+            "enabled": False,
+            "indexes": list(range(len(scores))),
+            "scores": scores,
+            "minimumFrameScore": minimum,
+        }
+    indexes = [index for index, score in enumerate(scores) if score >= minimum]
+    return {
+        "enabled": True,
+        "indexes": indexes,
+        "scores": scores,
+        "minimumFrameScore": minimum,
+    }
+
+
 def _event_frame_crops(event_images, local_result, limit=2):
     """Close-ups from different frames of one event.
 
@@ -1793,6 +1833,26 @@ def review_prepared(prepared, runtime):
     local_result = prepared["localResult"]
     config = prepared["config"]
     started = prepared["started"]
+    frame_gate = prepared.get("frameGate") or frame_gate_decision(
+        local_result, config.get("frameGate") or {}
+    )
+    if frame_gate.get("enabled") and not frame_gate.get("indexes"):
+        report = uncertain_report(local_result, "detection_gate_no_bird")
+        doubao_meta = {
+            "status": "skipped",
+            "reason": "detection_gate_no_bird",
+            "latencyMs": 0,
+        }
+        output = finalize_decision(
+            report, doubao_meta, local_result, "local_detection_gate_no_bird"
+        )
+        output["meta"].update({
+            "reviewMode": "on",
+            "reviewTrigger": "forced",
+            "frameGate": frame_gate,
+            "totalLatencyMs": round((time.perf_counter() - started) * 1000),
+        })
+        return output
     event_kwargs = {"event_images": prepared["eventImages"]} if prepared.get("eventImages") else {}
     if event_kwargs and prepared.get("eventFocusCrops"):
         event_kwargs["event_focus_crops"] = prepared["eventFocusCrops"]
@@ -1829,6 +1889,7 @@ def review_prepared(prepared, runtime):
     output["meta"].update({
         "reviewMode": "on",
         "reviewTrigger": "forced",
+        "frameGate": prepared.get("frameGate"),
         "totalLatencyMs": round((time.perf_counter() - started) * 1000),
     })
     return output
@@ -1870,23 +1931,48 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
         frame_detections=frame_detections, **observation_kwargs,
     )
     config = runtime[1]._pipeline_config
-    event_kwargs = {}
-    if config.get("multiFrame", {}).get("sendAllFramesToVlm", False) and extra_frames:
-        from PIL import Image, ImageOps
-        paths = [image_path, *[p for p in extra_frames if p is not None]]
-        if len(paths) != 3 or len({str(Path(p).resolve()) for p in paths}) != 3:
-            raise ValueError("Three-frame VLM input requires exactly three distinct frame paths")
-        images = []
-        for path in paths:
-            with Image.open(path) as raw:
-                images.append(ImageOps.exif_transpose(raw).convert("RGB"))
-        event_kwargs["event_images"] = images
-        crops = _event_frame_crops(images, local_result)
-        if crops:
-            event_kwargs["event_focus_crops"] = crops
     review_mode = review_mode or config["review"]["defaultMode"]
     if review_mode not in {"auto", "on", "off"}:
         raise ValueError("review_mode 必须是 auto、on 或 off。")
+    frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
+    if frame_gate["enabled"] and not frame_gate["indexes"]:
+        report = uncertain_report(local_result, "detection_gate_no_bird")
+        doubao_meta = {
+            "status": "skipped",
+            "reason": "detection_gate_no_bird",
+            "latencyMs": 0,
+        }
+        output = finalize_decision(
+            report, doubao_meta, local_result, "local_detection_gate_no_bird"
+        )
+        output["meta"].update({
+            "reviewMode": review_mode,
+            "reviewTrigger": None,
+            "frameGate": frame_gate,
+            "totalLatencyMs": round((time.perf_counter() - started) * 1000),
+        })
+        return output
+    event_kwargs = {}
+    if (
+        config.get("multiFrame", {}).get("sendAllFramesToVlm", False)
+        and extra_frames
+        and frame_gate.get("indexes")
+    ):
+        from PIL import Image, ImageOps
+        paths = [image_path, *[p for p in extra_frames if p is not None]]
+        if not 1 <= len(paths) <= 3 or len({str(Path(p).resolve()) for p in paths}) != len(paths):
+            raise ValueError("Event VLM input requires 1-3 distinct frame paths")
+        selected = [index for index in frame_gate["indexes"] if index < len(paths)]
+        frame_focus = (local_result.get("frameFocus") or [])
+        images = []
+        for index in selected:
+            with Image.open(paths[index]) as raw:
+                images.append(ImageOps.exif_transpose(raw).convert("RGB"))
+        event_kwargs["event_images"] = images
+        selected_metas = [frame_focus[index] for index in selected]
+        crops = _event_frame_crops(images, {"frameFocus": selected_metas})
+        if crops:
+            event_kwargs["event_focus_crops"] = crops
     needs_review = local_result["risk"]["needsReview"]
     should_review = review_mode == "on" or (review_mode == "auto" and needs_review)
     review_trigger = "forced" if review_mode == "on" else "risk" if should_review else None
@@ -1941,6 +2027,7 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
     output["meta"].update({
         "reviewMode": review_mode,
         "reviewTrigger": review_trigger,
+        "frameGate": frame_gate,
         "totalLatencyMs": round((time.perf_counter() - started) * 1000),
     })
     return output

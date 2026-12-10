@@ -93,6 +93,18 @@ Authorization: Bearer <BIRD_API_KEY>
 - 异步 `POST /v1/jobs`：任务状态记为 `filtered`，**不发送 callbackUrl 回调**；`GET /v1/results/{id}` 返回 422 + 同样的 `dirty_result` 原因。
 - `Unknown` / `No Bird` 结果不受该规则过滤；命中结果不会写 `result.json`，只写 `filtered.json` 供排查。
 
+#### 帧级鸟检测预过滤（frameGate）
+
+服务端先用 YOLOX 鸟检测器逐帧打分，只把**检测到鸟的帧**发给豆包（1–3 帧）：
+
+| 情况 | 行为 |
+|---|---|
+| 3 帧都有鸟 | 传 3 帧 |
+| 只有 1–2 帧有鸟 | 只传有鸟的帧，提示词按实际帧数标注 |
+| 3 帧都没有鸟 | 不调用豆包，事件按 `outputFilter.dropNoBirdFrames` 丢弃（同步 422 `no_bird_frames`，异步 `filtered` 不回调） |
+
+配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）。阈值越低越不容易漏鸟，但省下的豆包调用越少。
+
 #### 音频识别（独立服务）
 
 本接口只处理图片，不接受 `audioUrls`（传入会被忽略）。听音识鸟是独立服务，见第 7 节。

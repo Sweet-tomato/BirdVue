@@ -57,6 +57,12 @@ def dirty_result_reasons(result, settings, resolver=None):
     settings = settings or {}
     if not bool(settings.get("enabled", False)):
         return []
+    if (
+        settings.get("dropNoBirdFrames")
+        and ((result or {}).get("meta") or {}).get("decisionSource")
+        == "local_detection_gate_no_bird"
+    ):
+        return [{"rule": "no_bird_frames"}]
     report = (result or {}).get("report") or {}
     name = str(report.get("name") or "").strip()
     if bool(settings.get("dropPersonAlways", True)) and report.get("person") is True:

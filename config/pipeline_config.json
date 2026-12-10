@@ -20,8 +20,14 @@
       "completeness": 15,
       "distance": 20
     },
-    "detectionRange": [0.05, 0.35],
-    "sharpnessRange": [20, 200],
+    "detectionRange": [
+      0.05,
+      0.35
+    ],
+    "sharpnessRange": [
+      20,
+      200
+    ],
     "occupancyTarget": 0.3,
     "note": "2026-12-10: rewritten heuristic image-quality score (0-100), only a review hint. Detector confidence is counted once; completeness penalizes clipped box edges; distance uses monotonic bird occupancy up to occupancyTarget. Weights calibrated on 300 labelled eval images (150 train / 150 holdout, holdout AUC 0.736 vs 0.740 for the old formula) and must sum to 100."
   },
@@ -65,7 +71,8 @@
     "dropPersonAlways": true,
     "lowConfidenceSpeciesThreshold": 0.5,
     "highConfidenceGenusThreshold": 0.5,
-    "note": "2026-12-10: dirty-result gate before returning to callers. (1) person=true drops the whole event regardless of species; (2) names that are non-bird animal labels (squirrel/snake/rat/thief/...) and do not resolve to AviList are dropped, while real birds such as 'Squirrel Cuckoo' are kept; (3) species-level results with confidence < lowConfidenceSpeciesThreshold and 'Uncertain <Genus> species' with confidence >= highConfidenceGenusThreshold are dropped. Sync /v1/identify returns 422 dirty_result with reasons; async jobs are marked filtered, skip callbackUrl delivery and polling returns 422. Unknown / No Bird names are not filtered by the confidence rules."
+    "note": "2026-12-10: dirty-result gate before returning to callers. (1) person=true drops the whole event regardless of species; (2) names that are non-bird animal labels (squirrel/snake/rat/thief/...) and do not resolve to AviList are dropped, while real birds such as 'Squirrel Cuckoo' are kept; (3) species-level results with confidence < lowConfidenceSpeciesThreshold and 'Uncertain <Genus> species' with confidence >= highConfidenceGenusThreshold are dropped. Sync /v1/identify returns 422 dirty_result with reasons; async jobs are marked filtered, skip callbackUrl delivery and polling returns 422. Unknown / No Bird names are not filtered by the confidence rules.",
+    "dropNoBirdFrames": true
   },
   "supplementalCandidates": {
     "catalog": "AviList-v2025b-missing-640",
@@ -150,5 +157,11 @@
     "enabled": true,
     "manifestFile": "../models/bioclip25/birds/text_overrides/common_birds_trait_v5.json",
     "note": "v5 Tier A/B/C/D text overrides; review traits only, retrieval geometry unchanged."
+  },
+  "frameGate": {
+    "enabled": true,
+    "minimumFrameScore": 0.05,
+    "dropWhenNoBird": true,
+    "note": "2026-12-10: per-frame bird-detector gate. Only frames with detector score >= minimumFrameScore are sent to Doubao (1-3 frames). When no frame has a detected bird the Doubao call is skipped and the event is dropped (decisionSource=local_detection_gate_no_bird, outputFilter.dropNoBirdFrames). Threshold 0.05: in a 200-event sample this skipped ~80% of No Bird events and missed ~4% of species events."
   }
 }
