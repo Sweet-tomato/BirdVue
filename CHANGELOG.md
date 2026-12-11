@@ -3,6 +3,14 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 VLM 主帧与 bestImageIndex 同步
+
+- `review` 新增必填 `primaryFrameIndex`（1–3，1 基处理顺序），提示词要求模型填主要依据的事件帧。
+- API 新增 `frameOrder` 映射：VLM 选帧映射回原始上传顺序，覆盖 `report.bestImageIndex`；缺失或越界回退本地加权主帧。
+- 多鸟不同个体时，返回的 `bestImageIndex` 与 VLM 实际依据的帧一致。
+- 实测：事件 `680c…` frame_order `[2,0,1]`、VLM primary=1 → bestImageIndex=2；松鼠事件 primary=1 → bestImageIndex=0。
+- 新增 `tests/test_primary_frame.py` 3 个用例；全套 153 个测试通过。
+
 ## 2026-12-11 decision 增加 thief/animalType，name 收敛为四类
 
 - `review.decision` 新增 `thief`，`review.animalType` 新增 squirrel/snake/rat/raccoon/opossum/unknown，且为必填。

@@ -126,12 +126,23 @@ def _final_result(output: dict[str, Any], *, request_id: str,
                   submit: dict[str, Any] | None = None,
                   headers: dict[str, str] | None = None,
                   frame_count: int = 1, best_index: int = 0,
+                  frame_order: list[int] | None = None,
                   latency_ms: int | None = None) -> dict[str, Any]:
     """完成态按业务契约输出：顶层关联字段 + report（28 字段）+ meta。"""
     meta = output.get("meta") or {}
     local = meta.get("local") or {}
     doubao = meta.get("doubao") or {}
     review = doubao.get("review") or {}
+    primary = review.get("primaryFrameIndex")
+    if (
+        frame_order
+        and isinstance(primary, int)
+        and not isinstance(primary, bool)
+        and 1 <= primary <= len(frame_order)
+    ):
+        # The VLM saw frames in processing order (best frame first); map its
+        # chosen frame back to the original upload order for the API contract.
+        best_index = int(frame_order[primary - 1])
     report = _order_result(output.get("report") or {}, best_index)
     submit = submit or {}
     return {
@@ -163,6 +174,7 @@ def _final_result(output: dict[str, Any], *, request_id: str,
                 "candidateRank": review.get("candidateRank"),
                 "confidence": review.get("confidence"),
                 "notes": review.get("notes"),
+                "primaryFrameIndex": review.get("primaryFrameIndex"),
             },
             "traits": doubao.get("candidateTraits"),
             "geographicPrior": _geographic_summary(local.get("geographicPrior")),
@@ -688,6 +700,7 @@ async def _worker(app: FastAPI):
             best_index, frames, frame_detections = await run_in_threadpool(
                 _select_best_frame, paths, request_id, app.state.runtime)
             job["bestImageIndex"] = best_index
+            job["frameOrder"] = [paths.index(path) for path in frames]
             # 本地阶段（检测/裁剪/质量评估）放在后台执行，提交接口不再等待它。
             async with app.state.local_semaphore:
                 prepared = await run_in_threadpool(
@@ -711,6 +724,7 @@ async def _worker(app: FastAPI):
                     submit=job.get("submit"), headers=job.get("headers"),
                     frame_count=len(paths),
                     best_index=job.get("bestImageIndex") or 0,
+                    frame_order=job.get("frameOrder"),
                     latency_ms=int((time.time() - job.get("createdAt", time.time())) * 1000),
                 )
             else:
@@ -720,6 +734,7 @@ async def _worker(app: FastAPI):
                     submit=job.get("submit"), headers=job.get("headers"),
                     frame_count=len(paths),
                     best_index=job.get("bestImageIndex") or 0,
+                    frame_order=job.get("frameOrder"),
                     latency_ms=int((time.time() - job.get("createdAt", time.time())) * 1000),
                 )
             log.info("result_ready requestId=%s kind=jobs result=%s",
@@ -844,6 +859,7 @@ async def identify(
         # _select_best_frame 内含逐帧 ONNX 检测，走线程池避免阻塞事件循环。
         best_index, frames, frame_detections = await run_in_threadpool(
             _select_best_frame, paths, request_id, app.state.runtime)
+        frame_order = [paths.index(path) for path in frames]
     except HTTPException:
         _discard_dir(directory)
         raise
@@ -860,6 +876,7 @@ async def identify(
             result = _final_result(
                 output, request_id=request_id, submit=submit_meta,
                 headers=header_meta, frame_count=len(paths), best_index=best_index,
+                frame_order=frame_order,
                 latency_ms=int((time.time() - started) * 1000),
             )
             log.info("result_ready requestId=%s kind=identify result=%s",
