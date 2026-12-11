@@ -108,7 +108,7 @@ Authorization: Bearer <BIRD_API_KEY>
 | 3 帧都有鸟 | 传 3 帧 |
 | 只有 1–2 帧有鸟 | 只传有鸟的帧，提示词按实际帧数标注 |
 | 3 帧都没有鸟 | 不调用豆包，事件按 `outputFilter.dropNoBirdFrames` 丢弃（同步 422 `no_bird_frames`，异步 `filtered` 不回调） |
-| 3 帧无鸟，但场景路由提示松鼠/蛇/老鼠等偷吃贼 | 仍然传帧给豆包；豆包判断是偷吃贼时 `name`/`categories` 填 `thief`（松鼠阈值 `0.15/0.05`，其它类别 `0.21/0.08`） |
+| 3 帧无鸟，但场景路由提示松鼠/蛇/老鼠等偷吃贼 | 仍然传帧给豆包；豆包判断是偷吃贼时 `decision=thief`、`animalType` 填类别、`name/categories=thief`（松鼠阈值 `0.15/0.05`，其它类别 `0.21/0.08`） |
 
 配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）、`frameGate.intruderMinimumScore`（其它偷吃贼，默认 0.21）、`frameGate.intruderMargin`（默认 0.08）。阈值越低越不容易漏偷吃贼，但会多花豆包调用。
 
@@ -117,9 +117,9 @@ Authorization: Bearer <BIRD_API_KEY>
 - `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
 - VLM schema 暴露全部 28 字段，且 28 个字段全部必填；无法判断时用 `Unknown`/`8000`/空数组，不得省略。
 - 性别、年龄、羽色、健康、标签由模型按可见证据填写（可为默认值）；`rarity/rarityReason`、`flock`、`bird/animal` 等布尔由程序补全。
-- 偷吃贼结果 `name=thief` 置 `bird=false`、`animal=true`；按 `describe` 关键词置 squirrel/raccoon/rattus/snake/opossum 之一为 true。
+- 偷吃贼由 `review.decision=thief` + `review.animalType`（squirrel/snake/rat/raccoon/opossum）驱动；程序置 `name/categories=thief`、`bird=false`、`animal=true` 和对应的动物布尔。
+- name 只允许四类：候选常用名、`Unknown Bird`、`No Bird`、`thief`；其它值由程序覆盖。
 - 没有具体动物布尔时 `thief_without_animal_flag` 丢弃；`confidence` <0.5 由 `low_confidence_thief` 丢弃。
-- 若 `name=thief` 但 `describe` 只描述鸟（无动物关键词），程序改回 `Unknown Bird`。
 - `person` 只返回不丢弃。
 - `No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃；`person` 只返回不丢弃。
 

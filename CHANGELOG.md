@@ -3,6 +3,16 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 decision 增加 thief/animalType，name 收敛为四类
+
+- `review.decision` 新增 `thief`，`review.animalType` 新增 squirrel/snake/rat/raccoon/opossum/unknown，且为必填。
+- 程序按 decision 统一生成 name：candidate/genus/family 用候选名；reject_all → Unknown Bird；no_bird → No Bird；thief → thief。
+- 删除 describe 关键词兜底和模型自由写 name 的逻辑；动物布尔由 animalType 映射。
+- name 只允许四类：候选常用名、Unknown Bird、No Bird、thief。
+- 提示词合并为一套四类结果映射，删除“只填关键字段”和全字段并存的旧说明。
+- 实测：myna 事件 `reject_all/unknown` → Unknown Bird 0.3，按 low_confidence_unknown 丢弃；松鼠事件 `thief/squirrel` → thief 0.99，squirrel=true，正常保留。
+- 全套 150 个测试通过。
+
 ## 2026-12-11 偷吃贼必须带具体动物布尔
 
 - `complete_report` 不再对所有 `thief` 置 `squirrel=true`，改为按 `describe` 关键词置 squirrel/raccoon/rattus/snake/opossum；只置 `animal=true`。
