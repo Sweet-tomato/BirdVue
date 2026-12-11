@@ -1711,11 +1711,22 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     return local_result, original, focus
 
 
+def assert_same_event_frames(image_path, extra_frames):
+    """All VLM frames must come from the same event directory."""
+    parent = Path(image_path).resolve().parent
+    for extra in extra_frames or ():
+        if extra is None:
+            continue
+        if Path(extra).resolve().parent != parent:
+            raise ValueError("cross_event_frames: frames from different event directories")
+
+
 def prepare_local(image_path, runtime, region=None, use_crop=True,
                   extra_frames=(), observation=None, frame_detections=None):
     """Run the local BioCLIP chain only. The returned object is handed to
     review_prepared() later; Doubao review is the only async stage."""
     started = time.perf_counter()
+    assert_same_event_frames(image_path, extra_frames)
     observation_kwargs = {"observation": observation} if observation is not None else {}
     local_result, original, focus = analyze_local(
         image_path, runtime, region=region, use_crop=use_crop, extra_frames=extra_frames,
