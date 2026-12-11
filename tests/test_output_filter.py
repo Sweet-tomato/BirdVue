@@ -87,7 +87,11 @@ class OutputFilterTests(unittest.TestCase):
 
     def test_squirrel_name_kept(self):
         for name in ("Squirrel", "Eastern Gray Squirrel", "松鼠", "偷吃贼", "thief"):
-            self.assertEqual(dirty_result_reasons(result(name, 0.2), SETTINGS, resolver), [], name)
+            self.assertEqual(dirty_result_reasons(result(name, 0.9), SETTINGS, resolver), [], name)
+
+    def test_low_confidence_thief_dropped(self):
+        reasons = dirty_result_reasons(result("thief", 0.3), SETTINGS, resolver)
+        self.assertEqual([item["rule"] for item in reasons], ["low_confidence_thief"])
 
     def test_no_bird_frames_rule(self):
         settings = dict(SETTINGS, dropNoBirdFrames=True)

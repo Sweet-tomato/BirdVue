@@ -67,7 +67,7 @@ def boss_schema(quality_score):
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": MODEL_REPORT_FIELDS,
+        "required": REQUIRED_FIELDS,
         "properties": {
             "qualityScore": {"type": "integer", "minimum": 0, "maximum": 100},
             "canIdentify": {"type": "boolean"},
@@ -1150,6 +1150,16 @@ def complete_report(report):
         report["bird"] = False
         report["animal"] = True
         report["squirrel"] = True
+        describe = str(report.get("describe") or "").casefold()
+        if any(term in describe for term in ("bird", "feather", "beak", "wing", "plumage", "talon", "perch")):
+            # The model sometimes uses "thief" as a fallback when the bird head is
+            # hidden. A description that talks about a bird means this is not a thief.
+            report["name"] = "Unknown Bird"
+            report["categories"] = "Unknown"
+            report["canIdentify"] = False
+            report["bird"] = True
+            report["animal"] = True
+            report["squirrel"] = False
     elif name and name != "Unknown":
         report["bird"] = True
         report["animal"] = True
@@ -1834,9 +1844,9 @@ Challenge rule: a final answer is still restricted to the supplied candidate slo
 能看到鸟头但喙、眼周、冠羽或面部被遮挡或模糊，不足以物种级鉴定为 50-79；
 鸟头、喙、眼周清晰可见且足以做物种级鉴定为 80-100。
 决策策略：鸟清晰可见时，选择可见形态与图像最一致的已提供候选。不得仅因部分特征不可观察、属共有特征或其它槽位存在冲突就返回拒选；只有当没有任何已提供候选与清晰可见的鸟一致时（例如某项可见诊断特征主动否定了所有槽位）才拒选。即使少数特征模糊或被遮挡，最佳可见匹配仍是有效决策。
-已提供的 BioCLIP 候选只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。本次输出限制与证据门槛见后续参数块。若判断只能到属或科，则返回所选候选列出的层级。所有候选都冲突或证据不足时应拒选；看不到鸟时应报告无鸟。若画面没有鸟但有松鼠、蛇、老鼠等偷吃贼，decision 用 reject_all，canIdentify=false，name 和 categories 都填 "thief"，describe 说明是偷吃贼；若鸟与偷吃贼同时出现，以鸟为准。其它非鸟动物按 no_bird 处理。
+已提供的 BioCLIP 候选只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。本次输出限制与证据门槛见后续参数块。若判断只能到属或科，则返回所选候选列出的层级。所有候选都冲突或证据不足时应拒选；看不到鸟时应报告无鸟。只有当画面中明确出现非鸟动物（可见毛发、鳞片、长尾、四条腿等）且没有鸟时，才用 decision=reject_all、canIdentify=false、name 和 categories 填 "thief"；如果看到鸟的羽毛、喙、翅或鸟腿，即使头部不可见、无法鉴定，也必须输出 Unknown Bird，不得用 thief 代替拒选。若鸟与偷吃贼同时出现，以鸟为准。
 严格评估以下八项特征：喙、眼圈、冠羽、面部/头部图纹、翼斑、尾形、体色、眼周裸皮与虹膜颜色。体色评估整体色调及上体与下体的对比；眼周裸皮评估眼周或眼后裸皮与虹膜颜色，其与羽状眼圈不同。每项都要给出状态判断、诊断性判断，以及它真正能区分的其它候选槽位。面罩、眉纹、颊斑、顶纹或边界清晰的头部色块等可见面部/头部图纹应与冠羽分开。多数鸟共有的宽泛特征不算物种证据；不得按科级刻板印象推断喙形、冠羽、面部图纹或羽色。一般性的粗喙或深色喙、平滑头部或无冠羽、宽泛的棕/红褐翼色，除非已知确切的可见形状或图案能排除某个具名竞争候选，否则不算物种特异。体色偏深/偏浅，或虹膜与裸皮偏浅/偏深，仅在对比候选已知恰好在该维度不同时才属物种特异；不知道确切对比时按共有特征处理。下文相对差异说明给出了已提供候选对的确切对比维度：明确列出的维度视为已知，须目视评估，不得按共有特征处理。不可观察的特征不得声称具有物种诊断性，也不得声称能区分任何候选。绝不虚构隐藏特征或图像不支持的对比。
-name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名。除非直接可见，不得推断性别、年龄、羽色、健康问题、行为或标签。证据缺失时如实留空，不要编造。
+name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名。除非直接可见，不得推断性别、年龄、羽色、健康问题、行为或标签。证据缺失时如实留空，不要编造；但字段不能省略，无法判断时用 Unknown/8000/空数组。
 无可靠别名或亚科时不要编造。
 健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
 置信度规则：report.confidence 必须反映你对本次鉴定的真实信心（0-1），不要被任何预设档位限制。证据充分、物种特征明确为 0.8-1.0；有部分支持但仍不确定为 0.5-0.7；证据不足只是勉强匹配为 0.1-0.4（低于 0.5 的物种结论会被下游过滤）；no_bird 或 reject_all 也要如实给分，不要一律填 0。review.notes 中用一句话解释你的置信度理由。
@@ -1844,8 +1854,11 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         + TAG_GUIDE
     )
     dynamic_parts = [
-        "必须输出：qualityScore、canIdentify、describe、categories、alias、name、person、confidence；"
-        "性别、年龄、羽色、健康、标签如果能判断请一并填写；rarity/rarityReason、flock、bird/animal 等布尔由程序补全。",
+        "必须输出 schema 的全部字段：qualityScore、canIdentify、describe、categories、alias、name、"
+        "gender、age、plumage、healthStatus、healthIssues、healthDescription、colorTags、patternTags、"
+        "shapeTags、behaviorTags、flock、bird、person、squirrel、raccoon、rattus、snake、opossum、"
+        "animal、rarity、rarityReason、confidence；无法判断时用 Unknown/8000/空数组，但不得省略字段；"
+        "rarity/rarityReason 会被程序按位置覆写。",
         f"本次本地图像清晰度参考分：{quality_score}（仅供参照，不要照抄）。",
         f"本次提供 {candidate_count} 个候选槽位。",
         comparison_rule,

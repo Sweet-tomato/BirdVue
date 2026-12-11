@@ -3,6 +3,14 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 模型全部字段必填 + 偷吃贼兜底
+
+- `boss_schema` 的 `required` 改为全部 28 字段；提示词要求性别/年龄/羽色/健康/标签必须输出，无法判断用 Unknown/8000/空数组。
+- 新增偷吃贼兜底：`name=thief` 但 `describe` 出现 bird/feather/beak/wing/plumage 时改回 `Unknown Bird`。
+- 新增 `outputFilter.thiefMinimumConfidence`（默认 0.5），低置信 thief 被 `low_confidence_thief` 丢弃。
+- 实测事件 `680c18…`（myna）：模型原判 thief 0.3，被兜底改为 Unknown Bird，再按 low_confidence_unknown 丢弃；标签/健康字段正常输出。
+- 新增 2 个单测；全套 148 个测试通过。
+
 ## 2026-12-11 主帧选择改为检测分×清晰度加权
 
 背景：旧逻辑 `检测分 × 框面积` 会让“大而糊”的帧或误检大框胜出。

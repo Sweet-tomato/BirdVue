@@ -80,7 +80,16 @@ def dirty_result_reasons(result, settings, resolver=None):
         or "偷吃贼" in animal_key
     ):
         # Squirrel events are a valid product output: the VLM writes the animal
-        # name itself. Keep them even though they are not AviList species.
+        # name itself. Keep them even though they are not AviList species, but
+        # require a minimum confidence so a fallback "thief" guess is not output.
+        threshold = float(settings.get("thiefMinimumConfidence", 0.5))
+        confidence = report.get("confidence")
+        if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
+            return [{"rule": "low_confidence_thief", "name": name,
+                     "confidence": confidence, "threshold": threshold}]
+        if float(confidence) < threshold:
+            return [{"rule": "low_confidence_thief", "name": name,
+                     "confidence": confidence, "threshold": threshold}]
         return []
     if bool(settings.get("dropNoBirdResults", False)) and name == "No Bird":
         return [{"rule": "no_bird_result", "name": name}]
