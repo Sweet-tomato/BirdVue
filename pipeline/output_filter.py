@@ -75,6 +75,8 @@ def dirty_result_reasons(result, settings, resolver=None):
         confidence = float(confidence)
     if bool(settings.get("dropPersonAlways", True)) and report.get("person") is True:
         return [{"rule": "person_present", "name": name}]
+    if bool(settings.get("dropNoBirdResults", False)) and name == "No Bird":
+        return [{"rule": "no_bird_result", "name": name}]
     if name not in GENERIC_NAMES and _name_has_non_bird_term(name, settings):
         resolve = resolver or _default_resolver
         if resolve(name) is None:

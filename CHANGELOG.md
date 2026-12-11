@@ -3,6 +3,16 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 No Bird 结果整条丢弃
+
+背景：No Bird 结果仍然回传服务端，业务侧只需要有鸟/有动物的有效结果。
+
+改动：
+
+- `pipeline/output_filter.py` 新增 `no_bird_result` 规则：结果为 `No Bird` 时整条丢弃（配置 `outputFilter.dropNoBirdResults=true`）。
+- 与帧门禁的 `no_bird_frames` 叠加：无检测事件先被门禁跳过豆包，有检测但豆包判 No Bird 的事件再被本规则丢弃。
+- `API.md` 规则表更新；`tests/test_output_filter.py` 增加到 10 个相关用例，全套 137 个单测通过。
+
 ## 2026-12-10 按优先级收尾：rubric 对齐、槽位哈希重排、提示词瘦身
 
 背景：置信度 rubric 与过滤阈值口径不一致；单次注入候选固定落在最后一个槽位；提示词长度没有实测数据。

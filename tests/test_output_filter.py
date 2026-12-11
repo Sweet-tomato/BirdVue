@@ -60,8 +60,13 @@ class OutputFilterTests(unittest.TestCase):
         self.assertEqual([item["rule"] for item in reasons], ["high_confidence_genus"])
 
     def test_generic_results_kept(self):
-        for name in ("Unknown", "Unknown Bird", "No Bird"):
+        for name in ("Unknown", "Unknown Bird"):
             self.assertEqual(dirty_result_reasons(result(name, 0.95), SETTINGS, resolver), [])
+
+    def test_no_bird_result_dropped(self):
+        settings = dict(SETTINGS, dropNoBirdResults=True)
+        reasons = dirty_result_reasons(result("No Bird", 0.95), settings, resolver)
+        self.assertEqual([item["rule"] for item in reasons], ["no_bird_result"])
 
     def test_disabled_keeps_everything(self):
         settings = dict(SETTINGS, enabled=False)
@@ -101,9 +106,13 @@ class OutputFilterTests(unittest.TestCase):
         reasons = dirty_result_reasons(result("Unknown", 0.0), SETTINGS, resolver)
         self.assertEqual([item["rule"] for item in reasons], ["low_confidence_unknown"])
 
-    def test_confident_unknown_and_no_bird_kept(self):
+    def test_confident_unknown_kept_and_no_bird_dropped(self):
         self.assertEqual(dirty_result_reasons(result("Unknown Bird", 0.9), SETTINGS, resolver), [])
-        self.assertEqual(dirty_result_reasons(result("No Bird", 0.1), SETTINGS, resolver), [])
+        settings = dict(SETTINGS, dropNoBirdResults=True)
+        self.assertEqual(
+            [item["rule"] for item in dirty_result_reasons(result("No Bird", 0.1), settings, resolver)],
+            ["no_bird_result"],
+        )
 
     def test_bird_names_with_animal_words_kept(self):
         for name in AVILIST_BIRDS:
