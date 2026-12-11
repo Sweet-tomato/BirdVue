@@ -1099,6 +1099,19 @@ def _cached_focus(image_path, frame_detections):
     return entry.get("focus"), entry.get("focusMeta"), True
 
 
+def detect_frame_focus(image_path, focus_net, frame_detections=None):
+    """Detect the focus box for an extra frame without encoding its embedding."""
+    from PIL import Image, ImageOps
+
+    cached_focus, cached_meta, cached = _cached_focus(image_path, frame_detections)
+    if cached:
+        return cached_meta
+    with Image.open(image_path) as image:
+        original = ImageOps.exif_transpose(image).convert("RGB")
+    _focus, meta = create_focus_view(original, focus_net)
+    return meta
+
+
 def encode_frame_embedding(image_path, torch, preprocess, model, focus_net,
                            use_crop, frame_detections=None):
     """Encode one extra frame of the same event the same way the main frame is."""
@@ -1188,8 +1201,14 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     fusion_mode = (config.get("multiFrame") or {}).get("candidateFusion", "embedding_max")
     if fusion_mode not in {"embedding_max", "score_mean", "primary_frame"}:
         raise ValueError("multiFrame.candidateFusion must be embedding_max, score_mean or primary_frame")
-    for extra in (() if fusion_mode == "primary_frame" else extra_frames):
+    for extra in extra_frames:
         if extra is None:
+            continue
+        if fusion_mode == "primary_frame":
+            # Only the primary frame contributes to the candidate embedding, but
+            # every event frame still needs detection metadata for the frame gate
+            # and for the VLM event images.
+            frame_focus.append(detect_frame_focus(extra, focus_net, frame_detections))
             continue
         extra_feature, extra_focus_meta = encode_frame_embedding(
             extra, torch, preprocess, model, focus_net, use_crop, frame_detections

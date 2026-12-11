@@ -267,7 +267,7 @@ GET /v1/results/{requestId}
 - VLM 未返回有效 `birdCount` 时为空（0），不再回退到检测框计数，避免把框数当鸟数。
 - `bestImageIndex` 是原始上传顺序的 0 基下标。
 - 优先采用 VLM `review.primaryFrameIndex`（1 基处理顺序）映射回原始顺序；缺失或越界时回退到本地主帧权重：`检测分 × (0.45 + 0.30×清晰度归一 + 0.25×面积归一)`，全部无检测框时取 Laplacian 方差最大帧。
-- 多帧候选融合为 `primary_frame`：本地 BioCLIP 只用主帧，额外帧仍送 VLM 但不参与本地 embedding，避免不同帧的多只鸟混合特征。
+- 多帧候选融合为 `primary_frame`：本地 BioCLIP 只用主帧，额外帧仍做检测并参与帧门禁，但不参与本地 embedding；避免不同帧的多只鸟混合特征，同时不丢帧。
 - 单帧检出多只鸟时，本地 BioCLIP 只使用主鸟裁剪图，不再融合整图 embedding；`meta.frameGate` 之外可在本地审计里看到 `birdCount`/`multipleBirds`。
 - `meta` 为复核过程信息：`decisionSource`/`reviewMode`/`reviewTrigger` 说明判定路径，`traits` 为候选性状子句统计，`geographicPrior` 为地理先验摘要（未传 location 时为 `null`），`usage` 为豆包 token 用量，`vlmStatus` 为 `ok`/`error`/`skipped`。
 - 失败时 `status` 为 `error`，错误信息在 `error` 字段。
