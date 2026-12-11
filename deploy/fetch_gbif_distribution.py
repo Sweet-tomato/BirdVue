@@ -62,7 +62,8 @@ def resolve_via_gbif(name: str) -> str | None:
     return match.get("species") or match.get("canonicalName")
 
 
-def fetch_cell(west: float, south: float, east: float, north: float) -> list[dict]:
+def fetch_cell(west: float, south: float, east: float, north: float,
+               filters: dict | None = None) -> list[dict]:
     polygon = f"POLYGON(({west} {south},{east} {south},{east} {north},{west} {north},{west} {south}))"
     query = urllib.parse.urlencode({
         "geometry": polygon,
@@ -71,6 +72,7 @@ def fetch_cell(west: float, south: float, east: float, north: float) -> list[dic
         "facet": "scientificName",
         "facetLimit": 5000,
         "facetMincount": 1,
+        **(filters or {}),
     })
     last_error: Exception | None = None
     for attempt in range(4):
@@ -93,12 +95,20 @@ def main() -> int:
     parser.add_argument("--north", type=float, default=55.0)
     parser.add_argument("--step", type=float, default=3.0)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--dataset-key", default="",
+                        help="限定 GBIF 数据集，如 eBird EOD: 4fa7b334-ce0d-4e88-aaae-2e0c138d049e")
+    parser.add_argument("--year", default="", help="年份区间，如 2010,2026")
     parser.add_argument("--pause", type=float, default=0.3, help="两次请求间隔秒数")
     parser.add_argument("--epsilon", type=float, default=0.001,
                         help="格子右上界内缩，避免落在 3° 整倍数上的坐标同时命中相邻两格")
     args = parser.parse_args()
 
     mapping, registry_size = load_stable_ids()
+    filters = {"hasCoordinate": "true"}
+    if args.dataset_key:
+        filters["datasetKey"] = args.dataset_key
+    if args.year:
+        filters["year"] = args.year
     lon_steps = int(round((args.east - args.west) / args.step))
     lat_steps = int(round((args.north - args.south) / args.step))
 
@@ -122,7 +132,7 @@ def main() -> int:
         for col in range(lon_steps):
             west = args.west + col * args.step
             south = args.south + row * args.step
-            counts = fetch_cell(west, south, west + args.step, south + args.step)
+            counts = fetch_cell(west, south, west + args.step, south + args.step, filters)
             cell_species: dict[str, int] = {}
             for entry in counts:
                 name = binomial(entry.get("name") or "")
@@ -166,7 +176,9 @@ def main() -> int:
     source = {
         "source": {
             "name": f"GBIF occurrence facet summary (Aves, {args.step:g}° grid, "
-                    f"{args.west:g}-{args.east:g}E {args.south:g}-{args.north:g}N)",
+                    f"{args.west:g}-{args.east:g}E {args.south:g}-{args.north:g}N"
+                    + (f", datasetKey={args.dataset_key}" if args.dataset_key else "")
+                    + (f", year={args.year}" if args.year else "") + ")",
             "license": "CC BY 4.0（GBIF 聚合记录数；逐条记录许可见 GBIF）",
             "commercialUseApproved": True,
         },
