@@ -1926,7 +1926,7 @@ def finalize_decision(report, doubao_meta, local_result, decision_source):
         presence_status = "bird_confirmed"
     elif doubao_meta.get("status") == "ok" and doubao_meta.get("review", {}).get("decision") == "no_bird":
         presence_status = "non_bird_confirmed"
-    elif doubao_meta.get("status") == "ok" and report_name.casefold() in {"squirrel", "松鼠", "偷吃贼"}:
+    elif doubao_meta.get("status") == "ok" and report_name.casefold() in {"squirrel", "松鼠", "偷吃贼", "thief"}:
         presence_status = "non_bird_confirmed"
     elif (
         doubao_meta.get("status") == "ok"

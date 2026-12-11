@@ -3,6 +3,12 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 松鼠输出名改为 thief
+
+- VLM 遇到只有松鼠/偷吃贼的画面时，`name` 和 `categories` 都输出 `thief`（`canIdentify=false`），不再用 `Squirrel`。
+- 提示词、松鼠放行提示、`presenceStatus` 判定和 `outputFilter.allowedAnimalNames` 同步更新；`thief`/`Squirrel`/`偷吃贼` 都放行。
+- 实测松鼠事件 `8d3ceae…`：输出 `name=thief, categories=thief, canIdentify=false`，未被脏数据规则丢弃。
+
 ## 2026-12-11 输出契约精简：删除 7 个动物布尔，松鼠走 name
 
 背景：输出里保留 `bird`/`animal`/`squirrel`/`raccoon`/`rattus`/`snake`/`opossum` 七个布尔意义不大；业务只需要判断是否有人，以及鸟名/松鼠名。

@@ -1274,7 +1274,7 @@ def enforce_candidate_decision(
         review["notes"] = (review.get("notes") or "") + " Program validation rejected insufficient higher-taxon evidence."
 
     model_name = " ".join(str(report.get("name") or "").split())
-    squirrel_result = model_name.casefold() in {"squirrel", "松鼠", "偷吃贼"}
+    squirrel_result = model_name.casefold() in {"squirrel", "松鼠", "偷吃贼", "thief"}
     if decision == "candidate":
         report["canIdentify"] = True
         report["categories"] = candidate["scientificName"]
@@ -1311,8 +1311,8 @@ def enforce_candidate_decision(
         raise ValueError(f"Unsupported review decision: {decision}")
     if squirrel_result and decision != "candidate":
         report["canIdentify"] = False
-        report["name"] = "Squirrel"
-        report["categories"] = "Squirrel"
+        report["name"] = "thief"
+        report["categories"] = "thief"
         report["alias"] = ""
     review["evidencePolicy"] = {
         "mode": evidence_policy["mode"],
@@ -1685,7 +1685,8 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
             "First make an independent bird-presence judgment from the images. "
             "The local BioCLIP candidate list may be wrong and must not influence this judgment. "
             "Report no bird only if no bird is visible in any supplied image, even if BioCLIP supplied bird candidates. "
-            "The presence of a non-bird animal or person does not rule out a coexisting bird; still record any non-bird animal or person you can see. "
+            "The presence of a non-bird animal or person does not rule out a coexisting bird; still set person when a person is visible. "
+            "When only a squirrel is visible, use decision reject_all and name/categories \"thief\". "
             "Only after independently confirming that a bird is visible may you inspect the supplied bird candidates. "
         )
     elif mode == "evidence_full":
@@ -1758,7 +1759,7 @@ Challenge rule: a final answer is still restricted to the supplied candidate slo
 能看到鸟头但喙、眼周、冠羽或面部被遮挡或模糊，不足以物种级鉴定为 50-79；
 鸟头、喙、眼周清晰可见且足以做物种级鉴定为 80-100。
 决策策略：鸟清晰可见时，选择可见形态与图像最一致的已提供候选。不得仅因部分特征不可观察、属共有特征或其它槽位存在冲突就返回拒选；只有当没有任何已提供候选与清晰可见的鸟一致时（例如某项可见诊断特征主动否定了所有槽位）才拒选。即使少数特征模糊或被遮挡，最佳可见匹配仍是有效决策。
-已提供的 BioCLIP 候选只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。本次输出限制与证据门槛见后续参数块。若判断只能到属或科，则返回所选候选列出的层级。所有候选都冲突或证据不足时应拒选；看不到鸟时应报告无鸟。
+已提供的 BioCLIP 候选只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。本次输出限制与证据门槛见后续参数块。若判断只能到属或科，则返回所选候选列出的层级。所有候选都冲突或证据不足时应拒选；看不到鸟时应报告无鸟。若画面没有鸟但有松鼠（偷吃贼），decision 用 reject_all，canIdentify=false，name 和 categories 都填 "thief"，describe 说明是偷吃贼；若鸟与松鼠同时出现，以鸟为准。其它非鸟动物按 no_bird 处理。
 严格评估以下八项特征：喙、眼圈、冠羽、面部/头部图纹、翼斑、尾形、体色、眼周裸皮与虹膜颜色。体色评估整体色调及上体与下体的对比；眼周裸皮评估眼周或眼后裸皮与虹膜颜色，其与羽状眼圈不同。每项都要给出状态判断、诊断性判断，以及它真正能区分的其它候选槽位。面罩、眉纹、颊斑、顶纹或边界清晰的头部色块等可见面部/头部图纹应与冠羽分开。多数鸟共有的宽泛特征不算物种证据；不得按科级刻板印象推断喙形、冠羽、面部图纹或羽色。一般性的粗喙或深色喙、平滑头部或无冠羽、宽泛的棕/红褐翼色，除非已知确切的可见形状或图案能排除某个具名竞争候选，否则不算物种特异。体色偏深/偏浅，或虹膜与裸皮偏浅/偏深，仅在对比候选已知恰好在该维度不同时才属物种特异；不知道确切对比时按共有特征处理。下文相对差异说明给出了已提供候选对的确切对比维度：明确列出的维度视为已知，须目视评估，不得按共有特征处理。不可观察的特征不得声称具有物种诊断性，也不得声称能区分任何候选。绝不虚构隐藏特征或图像不支持的对比。
 name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名。除非直接可见，不得推断性别、年龄、羽色、健康问题、行为或标签。证据缺失时如实留空，不要编造。
 无可靠别名或亚科时不要编造。
@@ -1858,7 +1859,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             "先独立检查图像判断是否有鸟，再考虑已提供候选。"
             "本地场景路由（含 uncertain 或 non_bird）不能证明无鸟。"
             "仅当所有提供图像中都没有鸟时，才报告无鸟。"
-            "若鸟可见，按现有证据规则比较已提供候选；同时记录画面中可见的其它动物或人。"
+            "若鸟可见，按现有证据规则比较已提供候选；同时如实填写 person。若画面只有松鼠/偷吃贼，按松鼠规则把 name 和 categories 填 \"thief\"。"
         )
     elif focus_image is None:
         user_instruction = (
@@ -1881,7 +1882,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             "若各组画面明显为不同个体，以诊断视图最清晰的帧作为该事件的唯一决策依据，并说明依据哪一帧。"
             "只有所有画面都无鸟时才用 no_bird。"
             "若鸟可见，仅按现有证据规则比较已提供候选。"
-            "返回报告与审核证据，保留共存的 animal/person 布尔字段。"
+            "返回报告与审核证据，保留 person 布尔字段；只有松鼠/偷吃贼时按松鼠规则把 name 和 categories 填 \"thief\"。"
         )
         content = [{"type": "input_text", "text": user_instruction}]
         if gate.get("squirrelHint"):
@@ -1889,7 +1890,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 "type": "input_text",
                 "text": (
                     "The scene router suggests a squirrel (偷吃贼) may be present. If the visible animal is a "
-                    "squirrel, use decision reject_all and set name/categories to \"Squirrel\"; fill person "
+                    "squirrel, use decision reject_all and set name/categories to \"thief\"; fill person "
                     "honestly; otherwise report the bird normally."
                 ),
             })
@@ -1916,7 +1917,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 "type": "input_text",
                 "text": (
                     "The scene router suggests a squirrel (偷吃贼) may be present. If the visible animal is a "
-                    "squirrel, use decision reject_all and set name/categories to \"Squirrel\"; fill person "
+                    "squirrel, use decision reject_all and set name/categories to \"thief\"; fill person "
                     "honestly; otherwise report the bird normally."
                 ),
             })

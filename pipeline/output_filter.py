@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 
 GENERIC_NAMES = {"", "Unknown", "Unknown Bird", "No Bird"}
-ALLOWED_ANIMAL_NAMES = {"squirrel", "松鼠", "偷吃贼"}
+ALLOWED_ANIMAL_NAMES = {"squirrel", "松鼠", "偷吃贼", "thief"}
 UNKNOWN_NAMES = {"Unknown", "Unknown Bird"}
 
 DEFAULT_NON_BIRD_TERMS = [
