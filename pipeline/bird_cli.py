@@ -571,6 +571,14 @@ def create_focus_view(image, focus_net):
     meta.update({
         "score": round(float(detection["score"]), 4),
         "box": [round(value) for value in box],
+        "boxNorm": [
+            round(float(box[0]) / max(1, width), 6),
+            round(float(box[1]) / max(1, height), 6),
+            round(float(box[2]) / max(1, width), 6),
+            round(float(box[3]) / max(1, height), 6),
+        ],
+        "imageWidth": width,
+        "imageHeight": height,
         "birdOccupancy": round(float(occupancy), 4),
         "clippedEdges": clipped_edges,
     })

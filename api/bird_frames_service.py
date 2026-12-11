@@ -92,6 +92,7 @@ def _top5_names(local: dict[str, Any] | None) -> list[str]:
 RESULT_FIELD_ORDER = list(BUSINESS_FIELDS)
 RESULT_FIELD_ORDER.insert(RESULT_FIELD_ORDER.index("confidence"), "bestImageIndex")
 RESULT_FIELD_ORDER.insert(RESULT_FIELD_ORDER.index("bestImageIndex"), "birdCount")
+RESULT_FIELD_ORDER.insert(RESULT_FIELD_ORDER.index("bestImageIndex"), "birdBox")
 
 # 回显请求头时必须剔除鉴权类字段，避免把 API Key 原样返回给调用方。
 HEADER_IGNORE = {"authorization", "cookie", "proxy-authorization"}
@@ -113,6 +114,9 @@ def _order_result(report: dict[str, Any], best_index: int = 0) -> dict[str, Any]
             ordered[key] = int(report.get("bestImageIndex", best_index) or 0)
         elif key == "birdCount":
             ordered[key] = int(report.get("birdCount") or 0)
+        elif key == "birdBox":
+            value = report.get("birdBox")
+            ordered[key] = list(value) if isinstance(value, (list, tuple)) else []
         elif key in report:
             ordered[key] = report[key]
     return ordered
@@ -137,6 +141,9 @@ def _final_result(output: dict[str, Any], *, request_id: str,
     doubao = meta.get("doubao") or {}
     review = doubao.get("review") or {}
     report_data = dict(output.get("report") or {})
+    focus_box = local.get("birdFocus") or {}
+    if not report_data.get("birdBox"):
+        report_data["birdBox"] = list(focus_box.get("boxNorm") or [])
     review_bird_count = review.get("birdCount")
     if (
         isinstance(review_bird_count, int)

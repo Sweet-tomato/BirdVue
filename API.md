@@ -233,6 +233,7 @@ GET /v1/results/{requestId}
     "opossum": false,
     "animal": false,
     "birdCount": 1,
+    "birdBox": [0.184933, 0.265561, 0.778336, 0.958251],
     "bestImageIndex": 0,
     "confidence": 0.95
   },
@@ -260,7 +261,8 @@ GET /v1/results/{requestId}
 
 - 顶层 `deviceId`/`eventId`/`capturedAt` 原样回显提交值，缺失时为 `null`；`frameCount` 为提交帧数。
 - `scientificName` 取 `report.categories`，`commonName` 取 `report.name`，`confidence` 取 `report.confidence`。
-- `report` = 28 个业务字段 + `birdCount` + `bestImageIndex`，顺序即契约顺序；`birdCount` 在 `bestImageIndex` 前，`bestImageIndex` 在 `confidence` 前。
+- `report` = 28 个业务字段 + `birdCount` + `birdBox` + `bestImageIndex`，顺序即契约顺序；顺序为 `birdCount` → `birdBox` → `bestImageIndex` → `confidence`。
+- `birdBox` 为主帧中主鸟检测框，归一化 `[x1, y1, x2, y2]`，相对主帧宽高（0–1）；无检测框时为空数组。
 - `birdCount` 由 VLM 的 `review.birdCount` 决定：按事件去重后的鸟只数，同一只鸟多帧只算 1，不按检测框计数。
 - VLM 未返回有效 `birdCount` 时，回退到主帧不同检测框数量。
 - `bestImageIndex` 是原始上传顺序的 0 基下标。

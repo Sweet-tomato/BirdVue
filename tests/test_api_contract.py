@@ -34,6 +34,7 @@ class ResultFieldOrderTest(unittest.TestCase):
         expected = list(REQUIRED_FIELDS)
         expected.insert(expected.index("confidence"), "bestImageIndex")
         expected.insert(expected.index("bestImageIndex"), "birdCount")
+        expected.insert(expected.index("bestImageIndex"), "birdBox")
         self.assertEqual(api.RESULT_FIELD_ORDER, expected)
 
     def test_order_result_drops_unknown_and_fills_defaults(self):
@@ -93,6 +94,14 @@ class FinalResultEnvelopeTest(unittest.TestCase):
         self.assertEqual(list(result["meta"]), self.META_KEYS)
         self.assertEqual(result["meta"]["top5"], ["Acridotheres tristis"])
         self.assertEqual(result["meta"]["knowledgeGraph"], {"applied": False})
+
+    def test_bird_box_comes_from_local_focus(self):
+        output = {
+            "report": {"name": "Common Myna", "confidence": 0.9},
+            "meta": {"local": {"birdFocus": {"boxNorm": [0.1, 0.2, 0.3, 0.4]}}},
+        }
+        result = api._final_result(output, request_id="rid", frame_count=1, best_index=0)
+        self.assertEqual(result["report"]["birdBox"], [0.1, 0.2, 0.3, 0.4])
 
     def test_bird_count_comes_from_vlm_review(self):
         result = self.build()
