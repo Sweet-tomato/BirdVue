@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 
 GENERIC_NAMES = {"", "Unknown", "Unknown Bird", "No Bird"}
+ALLOWED_ANIMAL_NAMES = {"squirrel", "松鼠", "偷吃贼"}
 UNKNOWN_NAMES = {"Unknown", "Unknown Bird"}
 
 DEFAULT_NON_BIRD_TERMS = [
@@ -75,6 +76,16 @@ def dirty_result_reasons(result, settings, resolver=None):
         confidence = float(confidence)
     if bool(settings.get("dropPersonAlways", True)) and report.get("person") is True:
         return [{"rule": "person_present", "name": name}]
+    animal_key = name.casefold()
+    if (
+        animal_key in ALLOWED_ANIMAL_NAMES
+        or "squirrel" in animal_key
+        or "松鼠" in animal_key
+        or "偷吃贼" in animal_key
+    ):
+        # Squirrel events are a valid product output: the VLM writes the animal
+        # name itself. Keep them even though they are not AviList species.
+        return []
     if bool(settings.get("dropNoBirdResults", False)) and name == "No Bird":
         return [{"rule": "no_bird_result", "name": name}]
     if name not in GENERIC_NAMES and _name_has_non_bird_term(name, settings):

@@ -75,7 +75,7 @@ Authorization: Bearer <BIRD_API_KEY>
 - 每个提案必须带 `confidence`（0–1）：低于 `openSetEscape.proposalMinimumConfidence`（当前 0.6）直接拒绝（`proposal_confidence_below_threshold`）。
 - 提案物种在本地候选池内时，还必须排在本地 BioCLIP 前 `openSetEscape.proposalMaximumBioCLIPRank`（当前 10）名，否则以 `proposal_outside_bioclip_top_rank` 拒绝；不在本地池内的外地鸟/迷鸟走 vagrant 路径，不走排名门槛，但要求至少 `openSetEscape.proposalVagrantMinEvidence`（3）条可见证据和高置信度。
 - 采纳后的结果即使置信度被封顶到 0.5（推翻候选 0.4），也不会再被低置信度脏数据规则丢弃（`outputFilter.exemptOpenSetEscape=true`）。
-- 完成态顶层保持 14 字段业务契约，`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
+- 完成态顶层保持 13 字段业务契约，`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
 
 #### 结果质量过滤（outputFilter）
 
@@ -84,19 +84,19 @@ Authorization: Bearer <BIRD_API_KEY>
 | 规则 | 条件 | 默认阈值 |
 |---|---|---|
 | `person_present` | 报告里 `person=true`（画面有人），整条丢弃，不论物种结果 | 开关 `dropPersonAlways` |
-| `non_bird_name` | 返回的 name 是非鸟动物英文名（squirrel/snake/rat/thief 等），且解析不到 AviList 鸟类 | 词表 `nonBirdNameTerms` |
+| `non_bird_name` | 返回的 name 是非鸟动物英文名（snake/rat/thief 等），且解析不到 AviList 鸟类；`Squirrel` 例外保留 | 词表 `nonBirdNameTerms` / `allowedAnimalNames` |
 | `low_confidence_species` | 物种级结果 confidence 低于阈值 | `< 0.5` |
 | `low_confidence_unknown` | `Unknown` / `Unknown Bird` 结果 confidence 低于阈值 | `< 0.4` |
 | `no_bird_result` | 结果为 `No Bird`，整条丢弃（`dropNoBirdResults`） | — |
 | `high_confidence_genus` | `Uncertain <属> species` 属级结果 confidence 达到阈值 | `>= 0.5` |
 
-`Unknown` / `No Bird` 不受置信度规则过滤；真实鸟名（如 `Squirrel Cuckoo`）能解析到 AviList，不会被 `non_bird_name` 误杀。
+`Unknown Bird` 置信度 < 0.4 会丢弃；`No Bird` 由 `no_bird_result` 整条丢弃；`Squirrel` 结果保留；真实鸟名（如 `Squirrel Cuckoo`）能解析到 AviList，不会被 `non_bird_name` 误杀。
 
 命中时：
 
 - 同步 `POST /v1/identify`：返回 **422**，`detail = {"code": "dirty_result", "reasons": [{rule, name, confidence, threshold}]}`。
 - 异步 `POST /v1/jobs`：任务状态记为 `filtered`，**不发送 callbackUrl 回调**；`GET /v1/results/{id}` 返回 422 + 同样的 `dirty_result` 原因。
-- `Unknown` / `No Bird` 结果不受该规则过滤；命中结果不会写 `result.json`，只写 `filtered.json` 供排查。
+- 命中结果不会写 `result.json`，只写 `filtered.json` 供排查。
 
 #### 帧级鸟检测预过滤（frameGate）
 
@@ -107,9 +107,18 @@ Authorization: Bearer <BIRD_API_KEY>
 | 3 帧都有鸟 | 传 3 帧 |
 | 只有 1–2 帧有鸟 | 只传有鸟的帧，提示词按实际帧数标注 |
 | 3 帧都没有鸟 | 不调用豆包，事件按 `outputFilter.dropNoBirdFrames` 丢弃（同步 422 `no_bird_frames`，异步 `filtered` 不回调） |
-| 3 帧无鸟，但场景路由提示松鼠 | 仍然传帧给豆包，让它如实报告 `squirrel` / `animal` 字段（`squirrelScore ≥ 0.15` 且领先 `birdScore ≥ 0.05`） |
+| 3 帧无鸟，但场景路由提示松鼠 | 仍然传帧给豆包，由豆包判断是否松鼠：是则 `name`/`categories` 填 `Squirrel`（`squirrelScore ≥ 0.15` 且领先 `birdScore ≥ 0.05`） |
 
 配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）。阈值越低越不容易漏鸟，但省下的豆包调用越少。
+
+#### 字段变更（2026-12-11）
+
+`report` 从 28 字段减为 21 字段：
+
+- 移除 `bird`、`animal`、`squirrel`、`raccoon`、`rattus`、`snake`、`opossum` 七个布尔；保留 `person` 与 `flock`。
+- 顶层从 14 字段减为 13 字段（移除 `bird`）。
+- 松鼠/偷吃贼事件由豆包把 `name` 和 `categories` 填为 `Squirrel`，`canIdentify=false`；`person=true` 的事件仍整条丢弃。
+- `No Bird` 结果整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃。
 
 #### 音频识别（独立服务）
 
@@ -155,7 +164,7 @@ curl -X POST http://<server-ip>:8000/v1/jobs \
 | `X-Bird-Event` | `job.done` 或 `job.error` |
 | `X-Bird-Signature` | `sha256=<hex>`，对原始 body 用 `BIRD_CALLBACK_SECRET` 做 HMAC-SHA256；未配置密钥时不发送 |
 
-- 完成态 body 与轮询完成态完全一致（顶层关联字段 + `report` 28 字段 + `meta`）；失败态 body 为 `{"requestId": "...", "status": "error", "error": "..."}`。
+- 完成态 body 与轮询完成态完全一致（顶层关联字段 + `report` 21 字段 + `meta`）；失败态 body 为 `{"requestId": "...", "status": "error", "error": "..."}`。
 - 仅接受公网 `http/https` 回调地址，私网/环回地址返回 400 `invalid_callback_url`（内网回调需服务端显式开启 `BIRD_CALLBACK_ALLOW_PRIVATE=1`）。
 - 失败重试：默认最多 3 次、指数退避（5s/10s），单次超时 10s；可用 `BIRD_CALLBACK_MAX_ATTEMPTS`、`BIRD_CALLBACK_TIMEOUT_SECONDS` 调整。业务侧请按 `requestId` 做幂等。
 - 回调与轮询并存，任一通道拿到结果即可。

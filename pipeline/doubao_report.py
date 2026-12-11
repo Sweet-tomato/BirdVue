@@ -30,8 +30,7 @@ REQUIRED_FIELDS = [
     "qualityScore", "canIdentify", "describe", "categories", "alias", "name",
     "gender", "age", "plumage", "healthStatus", "healthIssues",
     "healthDescription", "rarity", "rarityReason", "colorTags", "patternTags",
-    "shapeTags", "behaviorTags", "flock", "bird", "person", "squirrel",
-    "raccoon", "rattus", "snake", "opossum", "animal", "confidence",
+    "shapeTags", "behaviorTags", "flock", "person", "confidence",
 ]
 
 TAG_GUIDE = """Tag codes:
@@ -85,14 +84,7 @@ def boss_schema(quality_score):
             "shapeTags": {"type": "array", "maxItems": 8, "items": {"type": "integer", "minimum": 3000, "maximum": 3029}},
             "behaviorTags": {"type": "array", "maxItems": 5, "items": {"type": "integer", "minimum": 4000, "maximum": 4014}},
             "flock": {"type": "boolean"},
-            "bird": {"type": "boolean"},
             "person": {"type": "boolean"},
-            "squirrel": {"type": "boolean"},
-            "raccoon": {"type": "boolean"},
-            "rattus": {"type": "boolean"},
-            "snake": {"type": "boolean"},
-            "opossum": {"type": "boolean"},
-            "animal": {"type": "boolean"},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
     }
@@ -1109,13 +1101,6 @@ def sanitize_report(report):
             value for value in issues
             if isinstance(value, int) and not isinstance(value, bool) and 8010 <= value <= 8015
         ))[:6]
-    if any(report.get(field) is True for field in ("bird", "squirrel", "raccoon", "rattus", "snake", "opossum")):
-        report["animal"] = True
-    if report.get("bird") is False:
-        report["canIdentify"] = False
-        report["name"] = "No Bird"
-        report["categories"] = "Non-bird"
-        report["alias"] = ""
     return report
 
 
@@ -1288,18 +1273,16 @@ def enforce_candidate_decision(
         review["candidateRank"] = None
         review["notes"] = (review.get("notes") or "") + " Program validation rejected insufficient higher-taxon evidence."
 
+    model_name = " ".join(str(report.get("name") or "").split())
+    squirrel_result = model_name.casefold() in {"squirrel", "松鼠", "偷吃贼"}
     if decision == "candidate":
         report["canIdentify"] = True
-        report["bird"] = True
-        report["animal"] = True
         report["categories"] = candidate["scientificName"]
         report["name"] = candidate["commonName"]
         report["alias"] = report.get("alias") or ""
         review["selectedStableId"] = candidate["stableId"]
     elif decision == "genus":
         report["canIdentify"] = False
-        report["bird"] = True
-        report["animal"] = True
         report["categories"] = candidate["genus"]
         report["name"] = f"Uncertain {candidate['genus']} species"
         report["alias"] = ""
@@ -1307,8 +1290,6 @@ def enforce_candidate_decision(
         review["evidenceCandidateStableId"] = candidate["stableId"]
     elif decision == "family":
         report["canIdentify"] = False
-        report["bird"] = True
-        report["animal"] = True
         report["categories"] = candidate["family"]
         report["name"] = candidate.get("familyEnglishName") or f"Uncertain {candidate['family']} bird"
         report["alias"] = ""
@@ -1317,20 +1298,19 @@ def enforce_candidate_decision(
     elif decision == "no_bird":
         review["selectedStableId"] = None
         report["canIdentify"] = False
-        report["bird"] = False
-        report["animal"] = any(report.get(field) is True for field in (
-            "squirrel", "raccoon", "rattus", "snake", "opossum"
-        ))
         report["name"] = "No Bird"
         report["categories"] = "Non-bird"
         report["alias"] = ""
     elif decision == "reject_all":
         review["selectedStableId"] = None
         report["canIdentify"] = False
-        report["bird"] = True
-        report["animal"] = True
         report["name"] = "Unknown Bird"
         report["categories"] = "Unknown"
+        report["alias"] = ""
+    if squirrel_result and decision != "candidate":
+        report["canIdentify"] = False
+        report["name"] = "Squirrel"
+        report["categories"] = "Squirrel"
         report["alias"] = ""
     else:
         raise ValueError(f"Unsupported review decision: {decision}")
@@ -1360,8 +1340,6 @@ def validate_report(report, quality_score, allow_low_quality=False, allow_locati
         raise ValueError("confidence must be between 0 and 1.")
     if report["qualityScore"] < 50 and report["canIdentify"] and not allow_low_quality:
         raise ValueError("canIdentify must be false when qualityScore is below 50.")
-    if report["bird"] is False and report["canIdentify"]:
-        raise ValueError("canIdentify must be false when no bird is present.")
     if report["rarity"] != "Unknown" and not allow_location:
         raise ValueError("rarity must be Unknown when no location is supplied.")
     for field in ("describe", "categories", "alias", "name", "healthDescription", "rarityReason"):
@@ -1370,7 +1348,7 @@ def validate_report(report, quality_score, allow_low_quality=False, allow_locati
     for field in ("colorTags", "patternTags", "shapeTags", "behaviorTags", "healthIssues"):
         if not isinstance(report[field], list) or any(isinstance(value, bool) or not isinstance(value, int) for value in report[field]):
             raise ValueError(f"{field} must be an integer array.")
-    for field in ("flock", "bird", "person", "squirrel", "raccoon", "rattus", "snake", "opossum", "animal"):
+    for field in ("flock", "person"):
         if not isinstance(report[field], bool):
             raise ValueError(f"{field} must be boolean.")
 
@@ -1552,8 +1530,6 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             entry.get("commonName") or proposal.get("commonName") or scientific_name
         )
         report["canIdentify"] = True
-        report["bird"] = True
-        report["animal"] = True
         report["categories"] = scientific_name
         report["name"] = common_name
         report["alias"] = ""
@@ -1913,8 +1889,9 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 "type": "input_text",
                 "text": (
                     "Detector found no bird, but the scene router suggests a squirrel or other "
-                    "non-bird animal may be present. Judge honestly and fill squirrel/person/animal; "
-                    "return no_bird only when no bird is visible."
+                    "non-bird animal may be present. If it is a squirrel, use decision reject_all and set "
+                    "name/categories to \"Squirrel\"; fill person honestly, and return no_bird only when "
+                    "no bird or squirrel is visible."
                 ),
             })
         for index, image in enumerate(event_images):
@@ -1940,8 +1917,9 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 "type": "input_text",
                 "text": (
                     "Detector found no bird, but the scene router suggests a squirrel or other "
-                    "non-bird animal may be present. Judge honestly and fill squirrel/person/animal; "
-                    "return no_bird only when no bird is visible."
+                    "non-bird animal may be present. If it is a squirrel, use decision reject_all and set "
+                    "name/categories to \"Squirrel\"; fill person honestly, and return no_bird only when "
+                    "no bird or squirrel is visible."
                 ),
             })
         content.append(

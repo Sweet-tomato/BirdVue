@@ -122,7 +122,7 @@ class AssessRiskGolden(unittest.TestCase):
 class FinalizeDecisionGolden(unittest.TestCase):
     def call(self, report=None, doubao=None, route="bird", source="doubao_risk_review"):
         return bird_cli.finalize_decision(
-            report if report is not None else {"bird": True},
+            report if report is not None else {"canIdentify": True, "name": "Unknown Bird"},
             doubao if doubao is not None else {"status": "ok", "review": {"decision": "candidate"}},
             {"sceneRouter": {"route": route}},
             source,

@@ -3,6 +3,18 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 输出契约精简：删除 7 个动物布尔，松鼠走 name
+
+背景：输出里保留 `bird`/`animal`/`squirrel`/`raccoon`/`rattus`/`snake`/`opossum` 七个布尔意义不大；业务只需要判断是否有人，以及鸟名/松鼠名。
+
+改动：
+
+- `report` 从 28 字段减为 21：删除上述 7 个布尔，保留 `person` 和 `flock`；顶层从 14 字段减为 13（去掉 `bird`）。
+- 松鼠（偷吃贼）改由 VLM 直接写 `name`/`categories = "Squirrel"`，`canIdentify=false`；提示词增加松鼠规则，`outputFilter.allowedAnimalNames` 保留该结果。
+- `person=true` 仍然整条丢弃；`No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃。
+- `presenceStatus` 改为按 name/canIdentify 判定，不再依赖 `bird` 布尔；`sanitize_report`/`enforce_candidate_decision` 同步去掉旧字段逻辑。
+- `test_api_contract`、`test_golden_decision`、`test_output_filter` 更新；全套 138 个单测通过。
+
 ## 2026-12-11 No Bird 结果整条丢弃
 
 背景：No Bird 结果仍然回传服务端，业务侧只需要有鸟/有动物的有效结果。

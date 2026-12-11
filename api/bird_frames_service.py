@@ -105,7 +105,7 @@ def _sensitive_header(name: str) -> bool:
 
 
 def _order_result(report: dict[str, Any], best_index: int = 0) -> dict[str, Any]:
-    """按业务契约固定顺序输出，bestImageIndex 插在 animal 与 confidence 之间。"""
+    """按业务契约固定顺序输出，bestImageIndex 插在 confidence 之前。"""
     ordered: dict[str, Any] = {}
     for key in RESULT_FIELD_ORDER:
         if key == "bestImageIndex":
@@ -127,7 +127,7 @@ def _final_result(output: dict[str, Any], *, request_id: str,
                   headers: dict[str, str] | None = None,
                   frame_count: int = 1, best_index: int = 0,
                   latency_ms: int | None = None) -> dict[str, Any]:
-    """完成态按业务契约输出：顶层关联字段 + report（28 字段）+ meta。"""
+    """完成态按业务契约输出：顶层关联字段 + report（21 字段）+ meta。"""
     meta = output.get("meta") or {}
     local = meta.get("local") or {}
     doubao = meta.get("doubao") or {}
@@ -143,7 +143,6 @@ def _final_result(output: dict[str, Any], *, request_id: str,
         "frameCount": frame_count,
         "latencyMs": latency_ms,
         "canIdentify": report.get("canIdentify"),
-        "bird": report.get("bird"),
         "scientificName": report.get("categories"),
         "commonName": report.get("name"),
         "confidence": report.get("confidence"),

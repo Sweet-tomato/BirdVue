@@ -84,9 +84,13 @@ class OutputFilterTests(unittest.TestCase):
         self.assertEqual(dirty_result_reasons(result("No Bird", 0.95, person=True), settings, resolver), [])
 
     def test_non_bird_names_dropped(self):
-        for name in ("Squirrel", "Eastern Gray Squirrel", "Snake", "Rat", "Food Thief", "老鼠", "蛇"):
+        for name in ("Snake", "Rat", "Food Thief", "老鼠", "蛇"):
             reasons = dirty_result_reasons(result(name, 0.9), SETTINGS, resolver)
             self.assertEqual([item["rule"] for item in reasons], ["non_bird_name"], name)
+
+    def test_squirrel_name_kept(self):
+        for name in ("Squirrel", "Eastern Gray Squirrel", "松鼠", "偷吃贼"):
+            self.assertEqual(dirty_result_reasons(result(name, 0.2), SETTINGS, resolver), [], name)
 
     def test_no_bird_frames_rule(self):
         settings = dict(SETTINGS, dropNoBirdFrames=True)
