@@ -460,6 +460,31 @@ def primary_detection(candidates, width, height):
     return max(candidates, key=priority, default=None)
 
 
+def count_distinct_detections(candidates, threshold=DETECTION_THRESHOLD):
+    """Count non-overlapping detections above the score threshold."""
+    kept = []
+    for candidate in sorted(candidates, key=lambda item: float(item.get("score") or 0), reverse=True):
+        if float(candidate.get("score") or 0) < threshold:
+            continue
+        box = candidate.get("box")
+        if not box:
+            continue
+        duplicate = False
+        for other in kept:
+            other_box = other["box"]
+            width = max(0.0, min(box[2], other_box[2]) - max(box[0], other_box[0]))
+            height = max(0.0, min(box[3], other_box[3]) - max(box[1], other_box[1]))
+            inter = width * height
+            union = ((box[2] - box[0]) * (box[3] - box[1])
+                     + (other_box[2] - other_box[0]) * (other_box[3] - other_box[1]) - inter)
+            if union > 0 and inter / union > 0.4:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(candidate)
+    return len(kept)
+
+
 def detect_bird(image, focus_net):
     if focus_net is None:
         return None, 0, "model_unavailable"
@@ -469,7 +494,7 @@ def detect_bird(image, focus_net):
     full_candidates = infer_birds(image, focus_net)
     full_best = primary_detection(full_candidates, width, height)
     if full_best and full_best["score"] >= FULL_FRAME_ACCEPT:
-        return full_best, passes, "full"
+        return full_best, passes, "full", count_distinct_detections(full_candidates)
 
     tiled = []
     seen_tiles = {}
@@ -505,13 +530,15 @@ def detect_bird(image, focus_net):
         if any(candidate["score"] >= 0.15 for candidate in tiled):
             break
 
-    best = primary_detection(([full_best] if full_best else []) + tiled, width, height)
-    return best, passes, "zoom_tiles" if best in tiled else "full" if best else "none"
+    all_candidates = ([full_best] if full_best else []) + tiled
+    best = primary_detection(all_candidates, width, height)
+    return (best, passes, "zoom_tiles" if best in tiled else "full" if best else "none",
+            count_distinct_detections(all_candidates))
 
 
 def create_focus_view(image, focus_net):
     started = time.perf_counter()
-    detection, passes, source = detect_bird(image, focus_net)
+    detection, passes, source, bird_count = detect_bird(image, focus_net)
     width, height = image.size
     meta = {
         "modelAvailable": focus_net is not None,
@@ -522,6 +549,8 @@ def create_focus_view(image, focus_net):
         "birdOccupancy": 0.0,
         "focusUsed": False,
         "focusReason": "bird_not_detected",
+        "birdCount": bird_count,
+        "multipleBirds": bird_count > 1,
     }
     if not detection:
         meta["latencyMs"] = round((time.perf_counter() - started) * 1000)
@@ -1083,12 +1112,17 @@ def encode_frame_embedding(image_path, torch, preprocess, model, focus_net,
     with _MODEL_SEMAPHORE, torch.inference_mode():
         features = torch.nn.functional.normalize(model.encode_image(tensor), dim=-1)
         if focus is not None:
-            detection_score = float(focus_meta["score"] or 0)
-            focus_weight = 0.65 if detection_score >= FULL_FRAME_ACCEPT else 0.55
-            feature = torch.nn.functional.normalize(
-                features[0] * (1 - focus_weight) + features[1] * focus_weight,
-                dim=-1,
-            )
+            if focus_meta.get("multipleBirds"):
+                # Two birds in the same frame: keep the primary crop only so the
+                # original image cannot mix both birds into one embedding.
+                feature = features[1]
+            else:
+                detection_score = float(focus_meta["score"] or 0)
+                focus_weight = 0.65 if detection_score >= FULL_FRAME_ACCEPT else 0.55
+                feature = torch.nn.functional.normalize(
+                    features[0] * (1 - focus_weight) + features[1] * focus_weight,
+                    dim=-1,
+                )
         else:
             feature = features[0]
     return feature.cpu().numpy(), focus_meta
@@ -1121,12 +1155,17 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     with _MODEL_SEMAPHORE, torch.inference_mode():
         features = torch.nn.functional.normalize(model.encode_image(tensor), dim=-1)
         if focus is not None:
-            detection_score = float(focus_meta["score"] or 0)
-            focus_weight = 0.65 if detection_score >= FULL_FRAME_ACCEPT else 0.55
-            feature = torch.nn.functional.normalize(
-                features[0] * (1 - focus_weight) + features[1] * focus_weight,
-                dim=-1,
-            ).unsqueeze(0)
+            if focus_meta.get("multipleBirds"):
+                # Multiple birds in one frame: use the primary crop only.
+                focus_weight = 1.0
+                feature = features[1].unsqueeze(0)
+            else:
+                detection_score = float(focus_meta["score"] or 0)
+                focus_weight = 0.65 if detection_score >= FULL_FRAME_ACCEPT else 0.55
+                feature = torch.nn.functional.normalize(
+                    features[0] * (1 - focus_weight) + features[1] * focus_weight,
+                    dim=-1,
+                ).unsqueeze(0)
         else:
             focus_weight = 0.0
             feature = features[0].unsqueeze(0)
@@ -1138,7 +1177,10 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     image_embedding = feature.cpu().numpy()[0]
     frame_embeddings = [image_embedding]
     frame_focus = [focus_meta]
-    for extra in extra_frames:
+    fusion_mode = (config.get("multiFrame") or {}).get("candidateFusion", "embedding_max")
+    if fusion_mode not in {"embedding_max", "score_mean", "primary_frame"}:
+        raise ValueError("multiFrame.candidateFusion must be embedding_max, score_mean or primary_frame")
+    for extra in (() if fusion_mode == "primary_frame" else extra_frames):
         if extra is None:
             continue
         extra_feature, extra_focus_meta = encode_frame_embedding(
@@ -1153,9 +1195,6 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         image_embedding = image_embedding / max(
             float(np.linalg.norm(image_embedding)), 1e-12
         )
-    fusion_mode = config.get("multiFrame", {}).get("candidateFusion", "embedding_max")
-    if fusion_mode not in {"embedding_max", "score_mean"}:
-        raise ValueError("multiFrame.candidateFusion must be embedding_max or score_mean")
     if len(frame_embeddings) > 1 and fusion_mode == "score_mean":
         frame_matrix = np.stack(frame_embeddings)
         baseline_global_scores = (global_text @ frame_matrix.T).mean(axis=1)

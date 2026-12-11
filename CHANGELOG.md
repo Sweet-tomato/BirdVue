@@ -3,6 +3,14 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 多鸟场景：主帧单框融合，避免 embedding 混合
+
+- 检测新增 `count_distinct_detections`，`create_focus_view` 输出 `birdCount`/`multipleBirds`。
+- 单帧多鸟：BioCLIP 只使用主鸟裁剪图 embedding（`focus_weight=1.0`），不再融合含两只鸟的整图。
+- 多帧多鸟：`multiFrame.candidateFusion` 改为 `primary_frame`，额外帧只送 VLM，不参与本地候选 embedding。
+- 实测：普通鸟事件 `birdCount=1`；松鼠事件检出 2 个框 → `multipleBirds=true`，走主裁剪图。
+- 新增检测单测适配；全套 154 个测试通过。
+
 ## 2026-12-11 同框动物布尔
 
 - 鸟与松鼠/蛇/鼠/浣熊/负鼠同框：主结果仍是鸟，但对应具体布尔置 true；程序也从 `review.animalType` 兜底置位。

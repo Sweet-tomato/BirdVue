@@ -130,9 +130,9 @@
     "decisionRole": "disabled"
   },
   "multiFrame": {
-    "candidateFusion": "score_mean",
+    "candidateFusion": "primary_frame",
     "sendAllFramesToVlm": true,
-    "note": "Three consecutive frames of one camera event; candidates fused by score_mean, all three images sent to Doubao."
+    "note": "2026-12-11: primary frame only; extra frames are sent to VLM but not fused into the local candidate embedding, to avoid mixing different birds across frames. One-frame multiple birds use the primary crop only."
   },
   "visualConsensusGuard": {
     "enabled": false,

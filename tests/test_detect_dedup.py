@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "pipeline" / "bird_cli.py"
-WANTED = {"positions", "overlap", "primary_detection", "detect_bird"}
+WANTED = {"positions", "overlap", "primary_detection", "count_distinct_detections", "detect_bird"}
 
 
 class FakeTile:
@@ -104,7 +104,7 @@ class DetectDedupTest(unittest.TestCase):
             return [{"score": 0.9, "box": [5.0, 5.0, 25.0, 25.0]}]
 
         ns["infer_birds"] = strong
-        best, passes, source = ns["detect_bird"](ns["_image"], object())
+        best, passes, source, count = ns["detect_bird"](ns["_image"], object())
         self.assertEqual(source, "full")
         self.assertEqual(passes, 1)
         self.assertEqual(len(ns["calls"]), 1)
