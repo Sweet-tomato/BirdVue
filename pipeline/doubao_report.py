@@ -34,12 +34,6 @@ REQUIRED_FIELDS = [
     "raccoon", "rattus", "snake", "opossum", "animal", "confidence",
 ]
 
-# Fields the VLM must fill; everything else is completed by program rules.
-MODEL_REPORT_FIELDS = [
-    "qualityScore", "canIdentify", "describe", "categories", "alias", "name",
-    "person", "confidence",
-]
-
 TAG_GUIDE = """Tag codes:
 Color: 2000 red, 2001 blue, 2002 yellow, 2003 green, 2004 orange, 2005 purple,
 2006 black, 2007 white, 2008 gray, 2009 brown, 2010 beige, 2011 multicolor,
