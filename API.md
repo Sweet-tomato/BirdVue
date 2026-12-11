@@ -117,7 +117,8 @@ Authorization: Bearer <BIRD_API_KEY>
 - `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
 - VLM schema 暴露全部 28 字段，且 28 个字段全部必填；无法判断时用 `Unknown`/`8000`/空数组，不得省略。
 - 性别、年龄、羽色、健康、标签由模型按可见证据填写（可为默认值）；`rarity/rarityReason`、`flock`、`bird/animal` 等布尔由程序补全。
-- 偷吃贼由 `review.decision=thief` + `review.animalType`（squirrel/snake/rat/raccoon/opossum）驱动；程序置 `name/categories=thief`、`bird=false`、`animal=true` 和对应的动物布尔。
+- `animal` 只表示除鸟和偷吃贼以外的其它小动物；识别为鸟、`Unknown Bird` 或 `thief` 时 `animal=false`。
+- 偷吃贼由 `review.decision=thief` + `review.animalType`（squirrel/snake/rat/raccoon/opossum）驱动；程序置 `name/categories=thief`、`bird=false`、`animal=false` 和对应的动物布尔。
 - name 只允许四类：候选常用名、`Unknown Bird`、`No Bird`、`thief`；其它值由程序覆盖。
 - 没有具体动物布尔时 `thief_without_animal_flag` 丢弃；`confidence` <0.5 由 `low_confidence_thief` 丢弃。
 - `person` 只返回不丢弃。
@@ -228,7 +229,7 @@ GET /v1/results/{requestId}
     "rattus": false,
     "snake": false,
     "opossum": false,
-    "animal": true,
+    "animal": false,
     "bestImageIndex": 0,
     "confidence": 0.95
   },

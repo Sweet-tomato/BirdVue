@@ -3,6 +3,14 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 animal 语义收敛为“其它小动物”
+
+- `animal` 只表示除鸟和偷吃贼以外的其它小动物；鸟、`Unknown Bird`、`thief` 结果一律 `animal=false`。
+- `complete_report`、`enforce_candidate_decision`、本地 `uncertain_report` 三处同步改为 false。
+- 提示词增加 animal 语义说明；偷吃贼仍由 squirrel/raccoon/rattus/snake/opossum 具体布尔表示。
+- 实测：myna 事件 `bird=true, animal=false`；松鼠事件 `bird=false, animal=false, squirrel=true`。
+- 全套 153 个测试通过。
+
 ## 2026-12-11 VLM 主帧与 bestImageIndex 同步
 
 - `review` 新增必填 `primaryFrameIndex`（1–3，1 基处理顺序），提示词要求模型填主要依据的事件帧。

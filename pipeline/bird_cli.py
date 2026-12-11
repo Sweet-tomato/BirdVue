@@ -1007,7 +1007,7 @@ def uncertain_report(local_result, reason):
     if route == "bird":
         report["name"] = "Unknown Bird"
         report["bird"] = True
-        report["animal"] = True
+        report["animal"] = False
     elif route == "non_bird":
         report["name"] = "No Bird"
         report["bird"] = False
