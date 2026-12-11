@@ -3,6 +3,19 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 输出字段恢复 28，模型只填关键字段
+
+背景：上一版把 `report` 精简到 21 字段，业务侧需要原来的 28 字段契约；同时希望减少模型输出负担。
+
+改动：
+
+- `report` 恢复 28 字段、顶层恢复 14 字段（含 `bird`）。
+- VLM schema 只要求 8 个关键字段：`qualityScore`、`canIdentify`、`describe`、`categories`、`alias`、`name`、`person`、`confidence`；提示词删除 TAG_GUIDE 并说明其余字段由程序补全。
+- 新增 `complete_report()`：补默认值，并按结果名推导 `bird`/`animal`；`thief` 结果置 `bird=false`、`animal=true`、`squirrel=true`。
+- local-only 路径恢复 `bird`/`animal` 字段；API 顶层恢复 `bird`。
+- 新增 `tests/test_report_completion.py` 4 个用例；全套 143 个测试通过。
+- 实测：普通事件 28 字段、`bird=true`；偷吃贼事件 `name=thief`、`bird=false`、`animal=true`、`squirrel=true`。
+
 ## 2026-12-11 帧门禁：偷吃贼提示时发送全部帧
 
 背景：同一事件里鸟检测框可能只出现在部分帧，偷吃贼在另一帧且无检测；旧逻辑只传有检测的帧，可能漏掉偷吃贼。
