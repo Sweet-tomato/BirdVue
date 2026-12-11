@@ -11,4 +11,23 @@ ROUTER_PROMPTS = {
         "a squirrel visiting a bird feeder",
         "a furry squirrel with a bushy tail",
     ],
+    "snake": [
+        "a wildlife camera photo of a snake",
+        "a snake near a bird feeder",
+        "a long legless reptile",
+    ],
+    "rat": [
+        "a wildlife camera photo of a rat",
+        "a rat near a bird feeder",
+        "a small rodent with a long tail",
+    ],
+    "raccoon": [
+        "a wildlife camera photo of a raccoon",
+        "a raccoon near a bird feeder",
+        "a masked furry animal with a ringed tail",
+    ],
+    "opossum": [
+        "a wildlife camera photo of an opossum",
+        "an opossum near a bird feeder",
+    ],
 }

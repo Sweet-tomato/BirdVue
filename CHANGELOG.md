@@ -3,6 +3,14 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 偷吃贼识别扩展到蛇/鼠等：统一 name=thief
+
+- 场景路由新增 snake/rat/raccoon/opossum 文本提示，帧门禁取各类别最高分作为 intruder hint。
+- 门禁阈值分两档：松鼠 0.15/0.05，其它偷吃贼 0.21/0.08；配置项 `intruderMinimumScore`、`intruderMargin`。
+- VLM 提示词从“松鼠”扩展为“松鼠、蛇、老鼠等偷吃贼”，统一输出 `name/categories=thief`，`canIdentify=false`。
+- 实测 50 松鼠 + 105 无鸟事件：新阈值下松鼠放行 43/50；无鸟事件误提示 12/105（只多花豆包调用，结果仍由 VLM 判 No Bird 后丢弃）。
+- 蛇/老鼠没有历史正样本，召回率未验证；阈值先用 0.21/0.08 压误报。
+
 ## 2026-12-11 松鼠输出名改为 thief
 
 - VLM 遇到只有松鼠/偷吃贼的画面时，`name` 和 `categories` 都输出 `thief`（`canIdentify=false`），不再用 `Squirrel`。

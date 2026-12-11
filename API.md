@@ -107,9 +107,9 @@ Authorization: Bearer <BIRD_API_KEY>
 | 3 帧都有鸟 | 传 3 帧 |
 | 只有 1–2 帧有鸟 | 只传有鸟的帧，提示词按实际帧数标注 |
 | 3 帧都没有鸟 | 不调用豆包，事件按 `outputFilter.dropNoBirdFrames` 丢弃（同步 422 `no_bird_frames`，异步 `filtered` 不回调） |
-| 3 帧无鸟，但场景路由提示松鼠 | 仍然传帧给豆包，由豆包判断是否松鼠：是则 `name`/`categories` 填 `thief`（`squirrelScore ≥ 0.15` 且领先 `birdScore ≥ 0.05`） |
+| 3 帧无鸟，但场景路由提示松鼠/蛇/老鼠等偷吃贼 | 仍然传帧给豆包；豆包判断是偷吃贼时 `name`/`categories` 填 `thief`（松鼠阈值 `0.15/0.05`，其它类别 `0.21/0.08`） |
 
-配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）。阈值越低越不容易漏鸟，但省下的豆包调用越少。
+配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）、`frameGate.intruderMinimumScore`（其它偷吃贼，默认 0.21）、`frameGate.intruderMargin`（默认 0.08）。阈值越低越不容易漏偷吃贼，但会多花豆包调用。
 
 #### 字段变更（2026-12-11）
 
@@ -117,7 +117,7 @@ Authorization: Bearer <BIRD_API_KEY>
 
 - 移除 `bird`、`animal`、`squirrel`、`raccoon`、`rattus`、`snake`、`opossum` 七个布尔；保留 `person` 与 `flock`。
 - 顶层从 14 字段减为 13 字段（移除 `bird`）。
-- 松鼠/偷吃贼事件由豆包把 `name` 和 `categories` 填为 `thief`，`canIdentify=false`；`person=true` 的事件仍整条丢弃。
+- 松鼠、蛇、老鼠等偷吃贼事件由豆包统一把 `name` 和 `categories` 填为 `thief`，`canIdentify=false`；`person=true` 的事件仍整条丢弃。
 - `No Bird` 结果整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃。
 
 #### 音频识别（独立服务）

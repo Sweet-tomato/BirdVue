@@ -41,7 +41,7 @@ class FrameGateTests(unittest.TestCase):
         }
         status = frame_gate_decision(data, {"enabled": True})
         self.assertEqual(status["indexes"], [0, 1, 2])
-        self.assertEqual(status["reason"], "squirrel_passthrough")
+        self.assertEqual(status["reason"], "intruder_passthrough")
 
     def test_squirrel_hint_below_margin_keeps_dropped(self):
         data = {

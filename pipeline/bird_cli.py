@@ -852,17 +852,24 @@ def route_scene(feature, focus_meta, model):
         for category, indices in model._scene_router_groups.items()
     }
     bird_score = scores["bird"]
-    squirrel_score = scores["squirrel"]
-    bird_advantage = bird_score - squirrel_score
+    squirrel_score = scores.get("squirrel", 0.0)
+    intruder_categories = [name for name in scores if name != "bird"]
+    intruder_category = (
+        max(intruder_categories, key=lambda name: scores[name])
+        if intruder_categories
+        else "unknown"
+    )
+    intruder_score = scores.get(intruder_category, 0.0) if intruder_categories else 0.0
+    bird_advantage = bird_score - intruder_score
     detection_score = float(focus_meta.get("score") or 0)
 
-    if squirrel_score - bird_score >= ROUTER_SQUIRREL_MARGIN:
-        if squirrel_score >= ROUTER_SQUIRREL_SCORE:
+    if intruder_score - bird_score >= ROUTER_SQUIRREL_MARGIN:
+        if intruder_score >= ROUTER_SQUIRREL_SCORE:
             route = "non_bird"
-            reason = "strong_squirrel_semantic_evidence"
+            reason = f"strong_{intruder_category}_semantic_evidence"
         else:
             route = "uncertain"
-            reason = "weak_squirrel_semantic_evidence"
+            reason = f"weak_{intruder_category}_semantic_evidence"
     elif detection_score >= FULL_FRAME_ACCEPT:
         route = "bird"
         reason = "strong_bird_detection"
@@ -878,6 +885,9 @@ def route_scene(feature, focus_meta, model):
         "reason": reason,
         "birdScore": round(bird_score, 6),
         "squirrelScore": round(squirrel_score, 6),
+        "intruderScore": round(intruder_score, 6),
+        "intruderCategory": intruder_category,
+        "intruderScores": {name: round(value, 6) for name, value in scores.items() if name != "bird"},
         "birdAdvantage": round(bird_advantage, 6),
         "birdDetectionScore": round(detection_score, 6),
         "thresholds": {
@@ -1782,19 +1792,42 @@ def frame_gate_decision(local_result, settings):
     enabled = bool(settings.get("enabled", False))
     minimum = float(settings.get("minimumFrameScore", DETECTION_THRESHOLD))
     router = (local_result or {}).get("sceneRouter") or {}
-    raw_squirrel = router.get("squirrelScore")
     raw_bird = router.get("birdScore")
-    squirrel_score = float(raw_squirrel) if isinstance(raw_squirrel, (int, float)) else None
     bird_score = float(raw_bird) if isinstance(raw_bird, (int, float)) else 0.0
-    squirrel_minimum = float(
-        settings.get("squirrelMinimumScore", SQUIRREL_PASSTHROUGH_SCORE)
-    )
-    squirrel_margin = float(settings.get("squirrelMargin", SQUIRREL_PASSTHROUGH_MARGIN))
+    intruder_scores = router.get("intruderScores")
+    if not isinstance(intruder_scores, dict) or not intruder_scores:
+        intruder_scores = {
+            name: router.get(f"{name}Score")
+            for name in ("squirrel", "snake", "rat", "raccoon", "opossum")
+        }
+        intruder_scores = {
+            name: float(value)
+            for name, value in intruder_scores.items()
+            if isinstance(value, (int, float))
+        }
+    intruder_category = router.get("intruderCategory")
+    if not isinstance(intruder_category, str) or intruder_category not in intruder_scores:
+        intruder_category = (
+            max(intruder_scores, key=lambda name: intruder_scores[name])
+            if intruder_scores
+            else "unknown"
+        )
+    intruder_score = float(intruder_scores.get(intruder_category, 0.0))
+    if intruder_category == "squirrel":
+        intruder_minimum = float(
+            settings.get("squirrelMinimumScore", SQUIRREL_PASSTHROUGH_SCORE)
+        )
+        intruder_margin = float(
+            settings.get("squirrelMargin", SQUIRREL_PASSTHROUGH_MARGIN)
+        )
+    else:
+        intruder_minimum = float(settings.get("intruderMinimumScore", 0.21))
+        intruder_margin = float(settings.get("intruderMargin", 0.08))
     squirrel_hint = bool(
         settings.get("allowSquirrel", True)
-        and squirrel_score is not None
-        and squirrel_score >= squirrel_minimum
-        and squirrel_score - bird_score >= squirrel_margin
+        and intruder_scores
+        and intruder_score >= intruder_minimum
+        and intruder_score - bird_score >= intruder_margin
     )
     if not enabled:
         return {
@@ -1803,6 +1836,11 @@ def frame_gate_decision(local_result, settings):
             "scores": scores,
             "minimumFrameScore": minimum,
             "squirrelHint": squirrel_hint,
+            "intruderHint": squirrel_hint,
+            "intruderCategory": intruder_category,
+            "intruderScore": round(intruder_score, 6),
+            "intruderMinimumScore": intruder_minimum,
+            "intruderMargin": intruder_margin,
             "reason": "disabled",
         }
     indexes = [index for index, score in enumerate(scores) if score >= minimum]
@@ -1810,7 +1848,7 @@ def frame_gate_decision(local_result, settings):
         reason = "bird_frames"
     elif squirrel_hint:
         indexes = list(range(len(scores)))
-        reason = "squirrel_passthrough"
+        reason = "intruder_passthrough"
     else:
         reason = "no_bird_frames"
     return {
@@ -1819,6 +1857,11 @@ def frame_gate_decision(local_result, settings):
         "scores": scores,
         "minimumFrameScore": minimum,
         "squirrelHint": squirrel_hint,
+        "intruderHint": squirrel_hint,
+        "intruderCategory": intruder_category,
+        "intruderScore": round(intruder_score, 6),
+        "intruderMinimumScore": intruder_minimum,
+        "intruderMargin": intruder_margin,
         "reason": reason,
     }
 
