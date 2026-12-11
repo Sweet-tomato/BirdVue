@@ -260,7 +260,8 @@ GET /v1/results/{requestId}
 - 顶层 `deviceId`/`eventId`/`capturedAt` 原样回显提交值，缺失时为 `null`；`frameCount` 为提交帧数。
 - `scientificName` 取 `report.categories`，`commonName` 取 `report.name`，`confidence` 取 `report.confidence`。
 - `report` = 28 个业务字段 + `birdCount` + `bestImageIndex`，顺序即契约顺序；`birdCount` 在 `bestImageIndex` 前，`bestImageIndex` 在 `confidence` 前。
-- `birdCount` 表示主帧检测到的不同鸟框数量，来自本地检测；多帧候选只用主帧。
+- `birdCount` 由 VLM 的 `review.birdCount` 决定：按事件去重后的鸟只数，同一只鸟多帧只算 1，不按检测框计数。
+- VLM 未返回有效 `birdCount` 时，回退到主帧不同检测框数量。
 - `bestImageIndex` 是原始上传顺序的 0 基下标。
 - 优先采用 VLM `review.primaryFrameIndex`（1 基处理顺序）映射回原始顺序；缺失或越界时回退到本地主帧权重：`检测分 × (0.45 + 0.30×清晰度归一 + 0.25×面积归一)`，全部无检测框时取 Laplacian 方差最大帧。
 - 多帧候选融合为 `primary_frame`：本地 BioCLIP 只用主帧，额外帧仍送 VLM 但不参与本地 embedding，避免不同帧的多只鸟混合特征。

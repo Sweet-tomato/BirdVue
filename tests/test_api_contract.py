@@ -94,6 +94,16 @@ class FinalResultEnvelopeTest(unittest.TestCase):
         self.assertEqual(result["meta"]["top5"], ["Acridotheres tristis"])
         self.assertEqual(result["meta"]["knowledgeGraph"], {"applied": False})
 
+    def test_bird_count_comes_from_vlm_review(self):
+        result = self.build()
+        self.assertEqual(result["report"]["birdCount"], 0)
+        output = {
+            "report": {"name": "Common Myna", "confidence": 0.9},
+            "meta": {"doubao": {"review": {"birdCount": 3}}, "local": {}},
+        }
+        result = api._final_result(output, request_id="rid", frame_count=3, best_index=0)
+        self.assertEqual(result["report"]["birdCount"], 3)
+
     def test_local_only_output_uses_same_envelope(self):
         local = {
             "qualityScore": 90,

@@ -3,6 +3,13 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 birdCount 改为豆包按事件计数
+
+- `review` 新增必填 `birdCount`（0–50），提示词要求按事件去重：同一只鸟多帧只算 1，不按检测框计数。
+- API `report.birdCount` 优先取 `review.birdCount`；缺失或非法时回退主帧检测框计数。
+- 实测事件 `680c…`：`review.birdCount=1`，`report.birdCount=1`。
+- 契约测试增加 VLM birdCount 用例；全套 155 个测试通过。
+
 ## 2026-12-11 返回 JSON 增加 birdCount
 
 - `RESULT_FIELD_ORDER` 在 `bestImageIndex` 前插入 `birdCount`，`_order_result` 始终输出（默认 0）。

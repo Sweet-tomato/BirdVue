@@ -137,8 +137,16 @@ def _final_result(output: dict[str, Any], *, request_id: str,
     doubao = meta.get("doubao") or {}
     review = doubao.get("review") or {}
     report_data = dict(output.get("report") or {})
-    focus = local.get("birdFocus") or {}
-    report_data.setdefault("birdCount", int(focus.get("birdCount") or 0))
+    review_bird_count = review.get("birdCount")
+    if (
+        isinstance(review_bird_count, int)
+        and not isinstance(review_bird_count, bool)
+        and 0 <= review_bird_count <= 50
+    ):
+        report_data["birdCount"] = review_bird_count
+    else:
+        focus = local.get("birdFocus") or {}
+        report_data.setdefault("birdCount", int(focus.get("birdCount") or 0))
     primary = review.get("primaryFrameIndex")
     if (
         frame_order
