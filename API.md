@@ -231,6 +231,7 @@ GET /v1/results/{requestId}
     "snake": false,
     "opossum": false,
     "animal": false,
+    "birdCount": 1,
     "bestImageIndex": 0,
     "confidence": 0.95
   },
@@ -258,7 +259,8 @@ GET /v1/results/{requestId}
 
 - 顶层 `deviceId`/`eventId`/`capturedAt` 原样回显提交值，缺失时为 `null`；`frameCount` 为提交帧数。
 - `scientificName` 取 `report.categories`，`commonName` 取 `report.name`，`confidence` 取 `report.confidence`。
-- `report` 固定 28 字段，顺序即契约顺序，`bestImageIndex` 位于 `animal` 与 `confidence` 之间。
+- `report` = 28 个业务字段 + `birdCount` + `bestImageIndex`，顺序即契约顺序；`birdCount` 在 `bestImageIndex` 前，`bestImageIndex` 在 `confidence` 前。
+- `birdCount` 表示主帧检测到的不同鸟框数量，来自本地检测；多帧候选只用主帧。
 - `bestImageIndex` 是原始上传顺序的 0 基下标。
 - 优先采用 VLM `review.primaryFrameIndex`（1 基处理顺序）映射回原始顺序；缺失或越界时回退到本地主帧权重：`检测分 × (0.45 + 0.30×清晰度归一 + 0.25×面积归一)`，全部无检测框时取 Laplacian 方差最大帧。
 - 多帧候选融合为 `primary_frame`：本地 BioCLIP 只用主帧，额外帧仍送 VLM 但不参与本地 embedding，避免不同帧的多只鸟混合特征。

@@ -91,6 +91,7 @@ def _top5_names(local: dict[str, Any] | None) -> list[str]:
 # 业务字段顺序与豆包复核 schema 同源；bestImageIndex 不属于业务 schema，仅在此插入。
 RESULT_FIELD_ORDER = list(BUSINESS_FIELDS)
 RESULT_FIELD_ORDER.insert(RESULT_FIELD_ORDER.index("confidence"), "bestImageIndex")
+RESULT_FIELD_ORDER.insert(RESULT_FIELD_ORDER.index("bestImageIndex"), "birdCount")
 
 # 回显请求头时必须剔除鉴权类字段，避免把 API Key 原样返回给调用方。
 HEADER_IGNORE = {"authorization", "cookie", "proxy-authorization"}
@@ -110,6 +111,8 @@ def _order_result(report: dict[str, Any], best_index: int = 0) -> dict[str, Any]
     for key in RESULT_FIELD_ORDER:
         if key == "bestImageIndex":
             ordered[key] = int(report.get("bestImageIndex", best_index) or 0)
+        elif key == "birdCount":
+            ordered[key] = int(report.get("birdCount") or 0)
         elif key in report:
             ordered[key] = report[key]
     return ordered
@@ -133,6 +136,9 @@ def _final_result(output: dict[str, Any], *, request_id: str,
     local = meta.get("local") or {}
     doubao = meta.get("doubao") or {}
     review = doubao.get("review") or {}
+    report_data = dict(output.get("report") or {})
+    focus = local.get("birdFocus") or {}
+    report_data.setdefault("birdCount", int(focus.get("birdCount") or 0))
     primary = review.get("primaryFrameIndex")
     if (
         frame_order
@@ -143,7 +149,7 @@ def _final_result(output: dict[str, Any], *, request_id: str,
         # The VLM saw frames in processing order (best frame first); map its
         # chosen frame back to the original upload order for the API contract.
         best_index = int(frame_order[primary - 1])
-    report = _order_result(output.get("report") or {}, best_index)
+    report = _order_result(report_data, best_index)
     submit = submit or {}
     return {
         "requestId": request_id,

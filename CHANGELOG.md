@@ -3,6 +3,13 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 返回 JSON 增加 birdCount
+
+- `RESULT_FIELD_ORDER` 在 `bestImageIndex` 前插入 `birdCount`，`_order_result` 始终输出（默认 0）。
+- `_final_result` 从 `meta.local.birdFocus.birdCount` 取值写入 report；主帧不同检测框数量。
+- 实测响应 `birdCount=1`，report 末尾顺序为 `birdCount, bestImageIndex, confidence`。
+- 更新契约测试字段顺序；全套 154 个测试通过。
+
 ## 2026-12-11 多鸟场景：主帧单框融合，避免 embedding 混合
 
 - 检测新增 `count_distinct_detections`，`create_focus_view` 输出 `birdCount`/`multipleBirds`。

@@ -28,11 +28,12 @@ MISSING = object()
 
 
 class ResultFieldOrderTest(unittest.TestCase):
-    """28 字段业务契约只允许一处定义，bestImageIndex 仅做插入。"""
+    """28 字段业务契约只允许一处定义，birdCount/bestImageIndex 仅做插入。"""
 
     def test_field_order_matches_business_schema(self):
         expected = list(REQUIRED_FIELDS)
         expected.insert(expected.index("confidence"), "bestImageIndex")
+        expected.insert(expected.index("bestImageIndex"), "birdCount")
         self.assertEqual(api.RESULT_FIELD_ORDER, expected)
 
     def test_order_result_drops_unknown_and_fills_defaults(self):
