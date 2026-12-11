@@ -83,7 +83,6 @@ Authorization: Bearer <BIRD_API_KEY>
 
 | 规则 | 条件 | 默认阈值 |
 |---|---|---|
-| `person_present` | 报告里 `person=true`（画面有人），整条丢弃，不论物种结果 | 开关 `dropPersonAlways` |
 | `non_bird_name` | 返回的 name 是非鸟动物英文名（snake/rat/thief 等），且解析不到 AviList 鸟类；偷吃贼结果例外保留（`name=thief`） | 词表 `nonBirdNameTerms` / `allowedAnimalNames` |
 | `low_confidence_species` | 物种级结果 confidence 低于阈值 | `< 0.5` |
 | `low_confidence_unknown` | `Unknown` / `Unknown Bird` 结果 confidence 低于阈值 | `< 0.4` |
@@ -116,7 +115,7 @@ Authorization: Bearer <BIRD_API_KEY>
 - `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
 - VLM 只填关键字段：`qualityScore`、`canIdentify`、`describe`、`categories`、`alias`、`name`、`person`、`confidence`。
 - 其余字段由程序补全：性别/年龄/羽色/健康/标签/稀有度默认值；`bird`/`animal` 按结果名推导；偷吃贼结果 `name=thief` 会置 `bird=false`、`animal=true`、`squirrel=true`。
-- `person=true`、`No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃。
+- `No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃；`person` 只返回不丢弃。
 
 #### 音频识别（独立服务）
 

@@ -74,14 +74,11 @@ class OutputFilterTests(unittest.TestCase):
         self.assertEqual(dirty_result_reasons(result("Uncertain Pica species", 0.9), settings, resolver), [])
         self.assertEqual(dirty_result_reasons(result("Squirrel", 0.9), settings, resolver), [])
 
-    def test_person_always_dropped(self):
+    def test_person_does_not_drop_event(self):
         for name in ("No Bird", "Unknown Bird", "House Sparrow"):
-            reasons = dirty_result_reasons(result(name, 0.95, person=True), SETTINGS, resolver)
-            self.assertEqual([item["rule"] for item in reasons], ["person_present"])
-
-    def test_person_flag_off_keeps_result(self):
-        settings = dict(SETTINGS, dropPersonAlways=False)
-        self.assertEqual(dirty_result_reasons(result("No Bird", 0.95, person=True), settings, resolver), [])
+            self.assertEqual(
+                dirty_result_reasons(result(name, 0.95, person=True), SETTINGS, resolver), []
+            )
 
     def test_non_bird_names_dropped(self):
         for name in ("Snake", "Rat", "Food Thief", "老鼠", "蛇"):

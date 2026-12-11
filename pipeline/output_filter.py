@@ -1,8 +1,6 @@
 """Output quality gate: drop dirty identification results before returning them.
 
 Rules (configured under ``outputFilter`` in pipeline_config.json):
-- ``person_present``: the report flags a person in frame; the whole event is
-  dropped regardless of the species result.
 - ``non_bird_name``: the returned name is a non-bird animal label (squirrel,
   snake, rat, thief, ...) and it does not resolve to an AviList bird, so real
   birds such as "Squirrel Cuckoo" are kept.
@@ -74,8 +72,6 @@ def dirty_result_reasons(result, settings, resolver=None):
         confidence = None
     else:
         confidence = float(confidence)
-    if bool(settings.get("dropPersonAlways", True)) and report.get("person") is True:
-        return [{"rule": "person_present", "name": name}]
     animal_key = name.casefold()
     if (
         animal_key in ALLOWED_ANIMAL_NAMES

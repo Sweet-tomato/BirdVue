@@ -3,6 +3,14 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 不再按 person 丢弃事件
+
+背景：业务确认过滤逻辑只看“有鸟/有小动物/空画面”，人像不应导致事件被丢。
+
+- `output_filter` 删除 `person_present` 规则，`person` 只作为结果字段返回。
+- 有鸟+有人、鸟+小动物+人等情况正常输出；`No Bird`、低置信 `Unknown Bird` 的过滤不变。
+- 配置删除 `outputFilter.dropPersonAlways`；`test_output_filter` 改为断言 person 不丢弃；全套测试通过。
+
 ## 2026-12-11 输出字段恢复 28，模型只填关键字段
 
 背景：上一版把 `report` 精简到 21 字段，业务侧需要原来的 28 字段契约；同时希望减少模型输出负担。
