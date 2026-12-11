@@ -1844,11 +1844,13 @@ def frame_gate_decision(local_result, settings):
             "reason": "disabled",
         }
     indexes = [index for index, score in enumerate(scores) if score >= minimum]
-    if indexes:
-        reason = "bird_frames"
-    elif squirrel_hint:
+    if squirrel_hint:
+        # The thief may sit in a frame where the bird detector fired nothing
+        # (or fired on a different bird); send every frame so the VLM can see it.
         indexes = list(range(len(scores)))
         reason = "intruder_passthrough"
+    elif indexes:
+        reason = "bird_frames"
     else:
         reason = "no_bird_frames"
     return {
