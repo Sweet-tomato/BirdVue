@@ -119,6 +119,7 @@ Authorization: Bearer <BIRD_API_KEY>
 - 性别、年龄、羽色、健康、标签由模型按可见证据填写（可为默认值）；`rarity/rarityReason`、`flock`、`bird/animal` 等布尔由程序补全。
 - `animal` 表示除鸟和偷吃贼以外的其它小动物；纯鸟结果 `animal=false`。
 - 同框规则：鸟与松鼠/蛇/鼠/浣熊/负鼠同框时主结果仍为鸟，但对应布尔置 true；鸟与猫/狗等其它小动物同框时 `animal=true`。
+- `confidence` 定义为“结果可信度”，不是物种相似度：物种结果看定种信心；`Unknown Bird` 看“有鸟但无法鉴定”这个结论的信心；`No Bird`/`thief` 看判断本身的信心。
 - 偷吃贼由 `review.decision=thief` + `review.animalType`（squirrel/snake/rat/raccoon/opossum）驱动；程序置 `name/categories=thief`、`bird=false`、`animal=false` 和对应的动物布尔。
 - name 只允许四类：候选常用名、`Unknown Bird`、`No Bird`、`thief`；其它值由程序覆盖。
 - 没有具体动物布尔时 `thief_without_animal_flag` 丢弃；`confidence` <0.5 由 `low_confidence_thief` 丢弃。

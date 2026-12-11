@@ -3,6 +3,13 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 confidence 定义改为“结果可信度”
+
+- 提示词从“物种鉴定置信度”改为“本次结果可信度”：物种结果看定种信心；`Unknown Bird` 看“有鸟但无法鉴定”这个结论的信心；`No Bird`/`thief` 看判断本身的信心。
+- 明确 Unknown Bird 不因物种相似度低被压分；鸟清晰但关键特征遮挡可给 0.7–0.95。
+- 实测事件 `680c…`：`reject_all` + `name=Unknown Bird`，confidence 从 0.3 提升到 0.85，不再被 `low_confidence_unknown` 丢弃。
+- 过滤阈值不变（物种 <0.5、Unknown <0.4），但含义按结果可信度解释。
+
 ## 2026-12-11 birdCount 改为豆包按事件计数
 
 - `review` 新增必填 `birdCount`（0–50），提示词要求按事件去重：同一只鸟多帧只算 1，不按检测框计数。
