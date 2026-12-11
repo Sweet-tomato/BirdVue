@@ -79,18 +79,27 @@ def dirty_result_reasons(result, settings, resolver=None):
         or "松鼠" in animal_key
         or "偷吃贼" in animal_key
     ):
-        # Squirrel events are a valid product output: the VLM writes the animal
-        # name itself. Keep them even though they are not AviList species, but
-        # require a minimum confidence so a fallback "thief" guess is not output.
-        threshold = float(settings.get("thiefMinimumConfidence", 0.5))
-        confidence = report.get("confidence")
-        if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
-            return [{"rule": "low_confidence_thief", "name": name,
-                     "confidence": confidence, "threshold": threshold}]
-        if float(confidence) < threshold:
-            return [{"rule": "low_confidence_thief", "name": name,
-                     "confidence": confidence, "threshold": threshold}]
-        return []
+        # Real birds such as "Squirrel Cuckoo" contain animal words; resolve
+        # first and fall through to the species rules instead of treating them
+        # as thief output.
+        resolve = resolver or _default_resolver
+        if resolve(name) is None:
+            # Squirrel events are a valid product output: the VLM writes the
+            # animal name itself. Keep them even though they are not AviList
+            # species, but require an explicit animal flag and a minimum
+            # confidence so a fallback "thief" guess is not output.
+            specific_flags = ("squirrel", "raccoon", "rattus", "snake", "opossum")
+            if not any(report.get(field) is True for field in specific_flags):
+                return [{"rule": "thief_without_animal_flag", "name": name}]
+            threshold = float(settings.get("thiefMinimumConfidence", 0.5))
+            confidence = report.get("confidence")
+            if not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
+                return [{"rule": "low_confidence_thief", "name": name,
+                         "confidence": confidence, "threshold": threshold}]
+            if float(confidence) < threshold:
+                return [{"rule": "low_confidence_thief", "name": name,
+                         "confidence": confidence, "threshold": threshold}]
+            return []
     if bool(settings.get("dropNoBirdResults", False)) and name == "No Bird":
         return [{"rule": "no_bird_result", "name": name}]
     if name not in GENERIC_NAMES and _name_has_non_bird_term(name, settings):

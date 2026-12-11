@@ -1147,19 +1147,31 @@ def complete_report(report):
         report["bird"] = False
         report["animal"] = False
     elif lowered in {"thief", "squirrel", "松鼠", "偷吃贼"}:
+        describe = str(report.get("describe") or "").casefold()
+        specific_flag = None
+        if "squirrel" in describe or "松鼠" in describe:
+            specific_flag = "squirrel"
+        elif "snake" in describe or "蛇" in describe:
+            specific_flag = "snake"
+        elif "raccoon" in describe or "浣熊" in describe:
+            specific_flag = "raccoon"
+        elif "opossum" in describe or "负鼠" in describe:
+            specific_flag = "opossum"
+        elif any(term in describe for term in ("rat", "mouse", "rodent", "鼠")):
+            specific_flag = "rattus"
+        bird_terms = ("bird", "feather", "beak", "wing", "plumage", "talon", "perch")
         report["bird"] = False
         report["animal"] = True
-        report["squirrel"] = True
-        describe = str(report.get("describe") or "").casefold()
-        if any(term in describe for term in ("bird", "feather", "beak", "wing", "plumage", "talon", "perch")):
+        if specific_flag:
+            report[specific_flag] = True
+        if any(term in describe for term in bird_terms) and specific_flag is None:
             # The model sometimes uses "thief" as a fallback when the bird head is
-            # hidden. A description that talks about a bird means this is not a thief.
+            # hidden. A description that only talks about a bird is not a thief.
             report["name"] = "Unknown Bird"
             report["categories"] = "Unknown"
             report["canIdentify"] = False
             report["bird"] = True
             report["animal"] = True
-            report["squirrel"] = False
     elif name and name != "Unknown":
         report["bird"] = True
         report["animal"] = True
@@ -1394,11 +1406,19 @@ def enforce_candidate_decision(
         report["alias"] = ""
     else:
         raise ValueError(f"Unsupported review decision: {decision}")
-    if squirrel_result and decision != "candidate":
+    if squirrel_result and decision == "reject_all":
+        describe = str(report.get("describe") or "").casefold()
+        animal_terms = ("squirrel", "松鼠", "snake", "蛇", "rat", "mouse", "rodent", "鼠",
+                        "raccoon", "浣熊", "opossum", "负鼠")
+        bird_terms = ("bird", "feather", "beak", "wing", "plumage", "talon", "perch")
         report["canIdentify"] = False
-        report["name"] = "thief"
-        report["categories"] = "thief"
         report["alias"] = ""
+        if any(term in describe for term in bird_terms) and not any(term in describe for term in animal_terms):
+            report["name"] = "Unknown Bird"
+            report["categories"] = "Unknown"
+        else:
+            report["name"] = "thief"
+            report["categories"] = "thief"
     review["evidencePolicy"] = {
         "mode": evidence_policy["mode"],
         "top1Top2StructuredFields": evidence_policy["top1Top2StructuredFields"],

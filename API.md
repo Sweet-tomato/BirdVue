@@ -85,12 +85,13 @@ Authorization: Bearer <BIRD_API_KEY>
 |---|---|---|
 | `non_bird_name` | 返回的 name 是非鸟动物英文名（snake/rat/thief 等），且解析不到 AviList 鸟类；偷吃贼结果例外保留（`name=thief`） | 词表 `nonBirdNameTerms` / `allowedAnimalNames` |
 | `low_confidence_thief` | `name=thief` 且 confidence < `thiefMinimumConfidence`（默认 0.5） | 阈值 `thiefMinimumConfidence` |
+| `thief_without_animal_flag` | `name=thief` 但 squirrel/raccoon/rattus/snake/opossum 全不为 true | 无 |
 | `low_confidence_species` | 物种级结果 confidence 低于阈值 | `< 0.5` |
 | `low_confidence_unknown` | `Unknown` / `Unknown Bird` 结果 confidence 低于阈值 | `< 0.4` |
 | `no_bird_result` | 结果为 `No Bird`，整条丢弃（`dropNoBirdResults`） | — |
 | `high_confidence_genus` | `Uncertain <属> species` 属级结果 confidence 达到阈值 | `>= 0.5` |
 
-`Unknown Bird` 置信度 < 0.4 会丢弃；`No Bird` 由 `no_bird_result` 整条丢弃；偷吃贼结果（`name=thief`）保留但 confidence 必须 ≥0.5；真实鸟名（如 `Squirrel Cuckoo`）能解析到 AviList，不会被 `non_bird_name` 误杀。
+`Unknown Bird` 置信度 < 0.4 会丢弃；`No Bird` 由 `no_bird_result` 整条丢弃；偷吃贼结果（`name=thief`）必须至少一个动物布尔为 true 且 confidence ≥0.5；真实鸟名（如 `Squirrel Cuckoo`）能解析到 AviList，不会被 `non_bird_name` 误杀。
 
 命中时：
 
@@ -116,8 +117,9 @@ Authorization: Bearer <BIRD_API_KEY>
 - `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
 - VLM schema 暴露全部 28 字段，且 28 个字段全部必填；无法判断时用 `Unknown`/`8000`/空数组，不得省略。
 - 性别、年龄、羽色、健康、标签由模型按可见证据填写（可为默认值）；`rarity/rarityReason`、`flock`、`bird/animal` 等布尔由程序补全。
-- 偷吃贼结果 `name=thief` 会置 `bird=false`、`animal=true`、`squirrel=true`；`confidence` <0.5 会被 `low_confidence_thief` 丢弃。
-- 若 `name=thief` 但 `describe` 出现 bird/feather/beak/wing/plumage，程序改回 `Unknown Bird`，避免把鸟误判成偷吃贼。
+- 偷吃贼结果 `name=thief` 置 `bird=false`、`animal=true`；按 `describe` 关键词置 squirrel/raccoon/rattus/snake/opossum 之一为 true。
+- 没有具体动物布尔时 `thief_without_animal_flag` 丢弃；`confidence` <0.5 由 `low_confidence_thief` 丢弃。
+- 若 `name=thief` 但 `describe` 只描述鸟（无动物关键词），程序改回 `Unknown Bird`。
 - `person` 只返回不丢弃。
 - `No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃；`person` 只返回不丢弃。
 

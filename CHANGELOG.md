@@ -3,6 +3,15 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 偷吃贼必须带具体动物布尔
+
+- `complete_report` 不再对所有 `thief` 置 `squirrel=true`，改为按 `describe` 关键词置 squirrel/raccoon/rattus/snake/opossum；只置 `animal=true`。
+- 新增过滤规则 `thief_without_animal_flag`：`thief` 但五个具体动物布尔都不为 true 时丢弃。
+- `enforce_candidate_decision` 的偷吃贼保留改为只在 `decision=reject_all` 时生效；describe 只描述鸟、无动物关键词时改回 `Unknown Bird`。
+- 修复 `Squirrel Cuckoo` 这类真实鸟名被偷吃贼规则误伤：先解析 AviList，解析成功走物种规则。
+- 实测：myna 事件 → `Unknown Bird`，按 `low_confidence_unknown` 丢弃；松鼠事件 → `thief`，`squirrel=true`，正常保留。
+- 新增 2 个单测；全套 150 个测试通过。
+
 ## 2026-12-11 模型全部字段必填 + 偷吃贼兜底
 
 - `boss_schema` 的 `required` 改为全部 28 字段；提示词要求性别/年龄/羽色/健康/标签必须输出，无法判断用 Unknown/8000/空数组。

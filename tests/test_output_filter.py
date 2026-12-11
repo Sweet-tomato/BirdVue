@@ -21,15 +21,15 @@ def resolver(name):
     return {"stableId": "avibase-test"} if name in AVILIST_BIRDS else None
 
 
-def result(name, confidence, person=False, categories="Some species"):
-    return {
-        "report": {
-            "name": name,
-            "categories": categories,
-            "confidence": confidence,
-            "person": person,
-        }
+def result(name, confidence, person=False, categories="Some species", **flags):
+    report = {
+        "name": name,
+        "categories": categories,
+        "confidence": confidence,
+        "person": person,
     }
+    report.update(flags)
+    return {"report": report}
 
 
 class OutputFilterTests(unittest.TestCase):
@@ -87,10 +87,16 @@ class OutputFilterTests(unittest.TestCase):
 
     def test_squirrel_name_kept(self):
         for name in ("Squirrel", "Eastern Gray Squirrel", "松鼠", "偷吃贼", "thief"):
-            self.assertEqual(dirty_result_reasons(result(name, 0.9), SETTINGS, resolver), [], name)
+            self.assertEqual(
+                dirty_result_reasons(result(name, 0.9, squirrel=True), SETTINGS, resolver), [], name
+            )
+
+    def test_thief_without_animal_flag_dropped(self):
+        reasons = dirty_result_reasons(result("thief", 0.9), SETTINGS, resolver)
+        self.assertEqual([item["rule"] for item in reasons], ["thief_without_animal_flag"])
 
     def test_low_confidence_thief_dropped(self):
-        reasons = dirty_result_reasons(result("thief", 0.3), SETTINGS, resolver)
+        reasons = dirty_result_reasons(result("thief", 0.3, squirrel=True), SETTINGS, resolver)
         self.assertEqual([item["rule"] for item in reasons], ["low_confidence_thief"])
 
     def test_no_bird_frames_rule(self):
