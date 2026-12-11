@@ -75,7 +75,7 @@ Authorization: Bearer <BIRD_API_KEY>
 - 每个提案必须带 `confidence`（0–1）：低于 `openSetEscape.proposalMinimumConfidence`（当前 0.6）直接拒绝（`proposal_confidence_below_threshold`）。
 - 提案物种在本地候选池内时，还必须排在本地 BioCLIP 前 `openSetEscape.proposalMaximumBioCLIPRank`（当前 10）名，否则以 `proposal_outside_bioclip_top_rank` 拒绝；不在本地池内的外地鸟/迷鸟走 vagrant 路径，不走排名门槛，但要求至少 `openSetEscape.proposalVagrantMinEvidence`（3）条可见证据和高置信度。
 - 采纳后的结果即使置信度被封顶到 0.5（推翻候选 0.4），也不会再被低置信度脏数据规则丢弃（`outputFilter.exemptOpenSetEscape=true`）。
-- 完成态顶层保持 13 字段业务契约，`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
+- 完成态顶层保持 14 字段业务契约，`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
 
 #### 结果质量过滤（outputFilter）
 
@@ -111,14 +111,12 @@ Authorization: Bearer <BIRD_API_KEY>
 
 配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）、`frameGate.intruderMinimumScore`（其它偷吃贼，默认 0.21）、`frameGate.intruderMargin`（默认 0.08）。阈值越低越不容易漏偷吃贼，但会多花豆包调用。
 
-#### 字段变更（2026-12-11）
+#### 字段说明（2026-12-11）
 
-`report` 从 28 字段减为 21 字段：
-
-- 移除 `bird`、`animal`、`squirrel`、`raccoon`、`rattus`、`snake`、`opossum` 七个布尔；保留 `person` 与 `flock`。
-- 顶层从 14 字段减为 13 字段（移除 `bird`）。
-- 松鼠、蛇、老鼠等偷吃贼事件由豆包统一把 `name` 和 `categories` 填为 `thief`，`canIdentify=false`；`person=true` 的事件仍整条丢弃。
-- `No Bird` 结果整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃。
+- `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
+- VLM 只填关键字段：`qualityScore`、`canIdentify`、`describe`、`categories`、`alias`、`name`、`person`、`confidence`。
+- 其余字段由程序补全：性别/年龄/羽色/健康/标签/稀有度默认值；`bird`/`animal` 按结果名推导；偷吃贼结果 `name=thief` 会置 `bird=false`、`animal=true`、`squirrel=true`。
+- `person=true`、`No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃。
 
 #### 音频识别（独立服务）
 
@@ -164,7 +162,7 @@ curl -X POST http://<server-ip>:8000/v1/jobs \
 | `X-Bird-Event` | `job.done` 或 `job.error` |
 | `X-Bird-Signature` | `sha256=<hex>`，对原始 body 用 `BIRD_CALLBACK_SECRET` 做 HMAC-SHA256；未配置密钥时不发送 |
 
-- 完成态 body 与轮询完成态完全一致（顶层关联字段 + `report` 21 字段 + `meta`）；失败态 body 为 `{"requestId": "...", "status": "error", "error": "..."}`。
+- 完成态 body 与轮询完成态完全一致（顶层关联字段 + `report` 28 字段 + `meta`）；失败态 body 为 `{"requestId": "...", "status": "error", "error": "..."}`。
 - 仅接受公网 `http/https` 回调地址，私网/环回地址返回 400 `invalid_callback_url`（内网回调需服务端显式开启 `BIRD_CALLBACK_ALLOW_PRIVATE=1`）。
 - 失败重试：默认最多 3 次、指数退避（5s/10s），单次超时 10s；可用 `BIRD_CALLBACK_MAX_ATTEMPTS`、`BIRD_CALLBACK_TIMEOUT_SECONDS` 调整。业务侧请按 `requestId` 做幂等。
 - 回调与轮询并存，任一通道拿到结果即可。
@@ -194,6 +192,7 @@ GET /v1/results/{requestId}
   "frameCount": 1,
   "latencyMs": 32601,
   "canIdentify": true,
+  "bird": true,
   "scientificName": "Acridotheres tristis",
   "commonName": "Common Myna",
   "confidence": 0.95,
@@ -217,7 +216,14 @@ GET /v1/results/{requestId}
     "shapeTags": [3004, 3022, 3028],
     "behaviorTags": [4011],
     "flock": false,
+    "bird": true,
     "person": false,
+    "squirrel": false,
+    "raccoon": false,
+    "rattus": false,
+    "snake": false,
+    "opossum": false,
+    "animal": true,
     "bestImageIndex": 0,
     "confidence": 0.95
   },

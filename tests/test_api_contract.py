@@ -45,10 +45,10 @@ class ResultFieldOrderTest(unittest.TestCase):
 
 
 class FinalResultEnvelopeTest(unittest.TestCase):
-    """完成态必须是 顶层关联字段 + report(21) + meta 的三段结构。"""
+    """完成态必须是 顶层关联字段 + report(28) + meta 的三段结构。"""
 
     TOP_KEYS = ["requestId", "status", "deviceId", "eventId", "capturedAt",
-                "frameCount", "latencyMs", "canIdentify",
+                "frameCount", "latencyMs", "canIdentify", "bird",
                 "scientificName", "commonName", "confidence", "report", "meta"]
     META_KEYS = ["decisionSource", "reviewMode", "reviewTrigger", "latencyMs",
                  "qualityScore", "localQualityScore", "sceneRoute", "frameGate",
@@ -58,7 +58,7 @@ class FinalResultEnvelopeTest(unittest.TestCase):
     def build(self):
         report = {key: key for key in REQUIRED_FIELDS}
         report.update({"categories": "Acridotheres tristis", "name": "Common Myna",
-                       "canIdentify": True, "confidence": 0.95,
+                       "canIdentify": True, "bird": True, "confidence": 0.95,
                        "qualityScore": 100})
         output = {
             "report": report,

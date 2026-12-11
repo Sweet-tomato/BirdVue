@@ -30,7 +30,14 @@ REQUIRED_FIELDS = [
     "qualityScore", "canIdentify", "describe", "categories", "alias", "name",
     "gender", "age", "plumage", "healthStatus", "healthIssues",
     "healthDescription", "rarity", "rarityReason", "colorTags", "patternTags",
-    "shapeTags", "behaviorTags", "flock", "person", "confidence",
+    "shapeTags", "behaviorTags", "flock", "bird", "person", "squirrel",
+    "raccoon", "rattus", "snake", "opossum", "animal", "confidence",
+]
+
+# Fields the VLM must fill; everything else is completed by program rules.
+MODEL_REPORT_FIELDS = [
+    "qualityScore", "canIdentify", "describe", "categories", "alias", "name",
+    "person", "confidence",
 ]
 
 TAG_GUIDE = """Tag codes:
@@ -60,7 +67,7 @@ def boss_schema(quality_score):
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": REQUIRED_FIELDS,
+        "required": MODEL_REPORT_FIELDS,
         "properties": {
             "qualityScore": {"type": "integer", "minimum": 0, "maximum": 100},
             "canIdentify": {"type": "boolean"},
@@ -68,22 +75,6 @@ def boss_schema(quality_score):
             "categories": {"type": "string"},
             "alias": {"type": "string"},
             "name": {"type": "string"},
-            "gender": {"type": "string", "enum": ["Male", "Female", "Unknown"]},
-            "age": {"type": "string", "enum": ["Adult", "Juvenile", "Chick", "Unknown"]},
-            "plumage": {"type": "string", "enum": ["Breeding", "Non-breeding", "Molting", "Unknown"]},
-            "healthStatus": {"type": "integer", "enum": [8000, 8001, 8002, 8003]},
-            "healthIssues": {
-                "type": "array", "maxItems": 6,
-                "items": {"type": "integer", "enum": [8010, 8011, 8012, 8013, 8014, 8015]},
-            },
-            "healthDescription": {"type": "string"},
-            "rarity": {"type": "string", "enum": ["Common", "Uncommon", "Rare", "Vagrant", "Migratory", "Unknown"]},
-            "rarityReason": {"type": "string"},
-            "colorTags": {"type": "array", "maxItems": 6, "items": {"type": "integer", "minimum": 2000, "maximum": 2018}},
-            "patternTags": {"type": "array", "maxItems": 6, "items": {"type": "integer", "minimum": 5000, "maximum": 5021}},
-            "shapeTags": {"type": "array", "maxItems": 8, "items": {"type": "integer", "minimum": 3000, "maximum": 3029}},
-            "behaviorTags": {"type": "array", "maxItems": 5, "items": {"type": "integer", "minimum": 4000, "maximum": 4014}},
-            "flock": {"type": "boolean"},
             "person": {"type": "boolean"},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
@@ -1081,6 +1072,55 @@ def choose_prompt_mode(local_result, review_trigger=None):
     return "evidence_full" if local_result.get("risk", {}).get("needsReview") else "fast"
 
 
+def complete_report(report):
+    """Fill the non-model report fields and derive animal booleans by rule."""
+    defaults = {
+        "qualityScore": 0,
+        "canIdentify": False,
+        "describe": "",
+        "categories": "Unknown",
+        "alias": "",
+        "name": "Unknown",
+        "gender": "Unknown",
+        "age": "Unknown",
+        "plumage": "Unknown",
+        "healthStatus": 8000,
+        "healthIssues": [],
+        "healthDescription": "No health conclusion was made from the local classifier.",
+        "rarity": "Unknown",
+        "rarityReason": "Location was not used for rarity assessment.",
+        "colorTags": [],
+        "patternTags": [],
+        "shapeTags": [],
+        "behaviorTags": [],
+        "flock": False,
+        "bird": False,
+        "person": False,
+        "squirrel": False,
+        "raccoon": False,
+        "rattus": False,
+        "snake": False,
+        "opossum": False,
+        "animal": False,
+        "confidence": 0.0,
+    }
+    for key, value in defaults.items():
+        report.setdefault(key, value)
+    name = " ".join(str(report.get("name") or "").split())
+    lowered = name.casefold()
+    if name == "No Bird":
+        report["bird"] = False
+        report["animal"] = False
+    elif lowered in {"thief", "squirrel", "松鼠", "偷吃贼"}:
+        report["bird"] = False
+        report["animal"] = True
+        report["squirrel"] = True
+    elif name and name != "Unknown":
+        report["bird"] = True
+        report["animal"] = True
+    return report
+
+
 def sanitize_report(report):
     ranges = {
         "colorTags": (2000, 2018, 6),
@@ -1766,9 +1806,10 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
 健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
 置信度规则：report.confidence 必须反映你对本次鉴定的真实信心（0-1），不要被任何预设档位限制。证据充分、物种特征明确为 0.8-1.0；有部分支持但仍不确定为 0.5-0.7；证据不足只是勉强匹配为 0.1-0.4（低于 0.5 的物种结论会被下游过滤）；no_bird 或 reject_all 也要如实给分，不要一律填 0。review.notes 中用一句话解释你的置信度理由。
 """
-        + TAG_GUIDE
     )
     dynamic_parts = [
+        "只输出 schema 要求的字段：qualityScore、canIdentify、describe、categories、alias、name、person、confidence；"
+        "性别、年龄、羽色、健康、标签、稀有度、动物布尔字段由程序补全，不要输出。",
         f"本次本地图像清晰度参考分：{quality_score}（仅供参照，不要照抄）。",
         f"本次提供 {candidate_count} 个候选槽位。",
         comparison_rule,
@@ -2052,6 +2093,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         local_result=local_result,
         force_candidate=force_candidate,
     )
+    report = complete_report(report)
     # Retrieval support is not an abundance/rarity estimate, even with GPS.
     report["rarity"] = "Unknown"
     report["rarityReason"] = "No calibrated local abundance data was supplied."

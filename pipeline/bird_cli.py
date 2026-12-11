@@ -988,7 +988,14 @@ def base_boss_report(quality_score):
         "shapeTags": [],
         "behaviorTags": [],
         "flock": False,
+        "bird": False,
         "person": False,
+        "squirrel": False,
+        "raccoon": False,
+        "rattus": False,
+        "snake": False,
+        "opossum": False,
+        "animal": False,
         "confidence": 0.0,
     }
 
@@ -999,13 +1006,19 @@ def uncertain_report(local_result, reason):
     route = local_result["sceneRouter"]["route"]
     if route == "bird":
         report["name"] = "Unknown Bird"
+        report["bird"] = True
+        report["animal"] = True
     elif route == "non_bird":
         report["name"] = "No Bird"
+        report["bird"] = False
+        report["animal"] = False
         report["describe"] = "The local router indicated a non-bird scene; no bird was identified."
     elif route == "uncertain" and focus.get("box") is None:
         detection_score = float((local_result.get("sceneRouter") or {}).get("birdDetectionScore") or 0)
         if detection_score < ROUTER_WEAK_BIRD_DETECTION:
             report["name"] = "No Bird"
+            report["bird"] = False
+            report["animal"] = False
             report["describe"] = "No bird was detected; the scene was judged to contain no bird."
     if reason == "target_not_detected" or focus.get("box") is None:
         if report["name"] == "Unknown":
@@ -1032,6 +1045,8 @@ def local_identified_report(local_result):
         "describe": "Original and focused BioCLIP views passed the calibrated local decision policy.",
         "categories": candidate["scientificName"],
         "name": candidate["commonName"],
+        "bird": True,
+        "animal": True,
         "confidence": round(float(empirical_precision or 0.0), 4),
     })
     return report
