@@ -75,7 +75,42 @@ def boss_schema(quality_score):
             "categories": {"type": "string"},
             "alias": {"type": "string"},
             "name": {"type": "string"},
+            "gender": {"type": "string", "enum": ["Male", "Female", "Unknown"]},
+            "age": {"type": "string", "enum": ["Adult", "Juvenile", "Chick", "Unknown"]},
+            "plumage": {"type": "string", "enum": ["Breeding", "Non-breeding", "Molting", "Unknown"]},
+            "healthStatus": {"type": "integer", "enum": [8000, 8001, 8002, 8003]},
+            "healthIssues": {
+                "type": "array", "maxItems": 6,
+                "items": {"type": "integer", "enum": [8010, 8011, 8012, 8013, 8014, 8015]},
+            },
+            "healthDescription": {"type": "string"},
+            "rarity": {"type": "string", "enum": ["Common", "Uncommon", "Rare", "Vagrant", "Migratory", "Unknown"]},
+            "rarityReason": {"type": "string"},
+            "colorTags": {
+                "type": "array", "maxItems": 6,
+                "items": {"type": "integer", "minimum": 2000, "maximum": 2018},
+            },
+            "patternTags": {
+                "type": "array", "maxItems": 6,
+                "items": {"type": "integer", "minimum": 5000, "maximum": 5021},
+            },
+            "shapeTags": {
+                "type": "array", "maxItems": 8,
+                "items": {"type": "integer", "minimum": 3000, "maximum": 3029},
+            },
+            "behaviorTags": {
+                "type": "array", "maxItems": 5,
+                "items": {"type": "integer", "minimum": 4000, "maximum": 4014},
+            },
+            "flock": {"type": "boolean"},
+            "bird": {"type": "boolean"},
             "person": {"type": "boolean"},
+            "squirrel": {"type": "boolean"},
+            "raccoon": {"type": "boolean"},
+            "rattus": {"type": "boolean"},
+            "snake": {"type": "boolean"},
+            "opossum": {"type": "boolean"},
+            "animal": {"type": "boolean"},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
     }
@@ -1806,10 +1841,11 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
 健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
 置信度规则：report.confidence 必须反映你对本次鉴定的真实信心（0-1），不要被任何预设档位限制。证据充分、物种特征明确为 0.8-1.0；有部分支持但仍不确定为 0.5-0.7；证据不足只是勉强匹配为 0.1-0.4（低于 0.5 的物种结论会被下游过滤）；no_bird 或 reject_all 也要如实给分，不要一律填 0。review.notes 中用一句话解释你的置信度理由。
 """
+        + TAG_GUIDE
     )
     dynamic_parts = [
-        "只输出 schema 要求的字段：qualityScore、canIdentify、describe、categories、alias、name、person、confidence；"
-        "性别、年龄、羽色、健康、标签、稀有度、动物布尔字段由程序补全，不要输出。",
+        "必须输出：qualityScore、canIdentify、describe、categories、alias、name、person、confidence；"
+        "性别、年龄、羽色、健康、标签如果能判断请一并填写；rarity/rarityReason、flock、bird/animal 等布尔由程序补全。",
         f"本次本地图像清晰度参考分：{quality_score}（仅供参照，不要照抄）。",
         f"本次提供 {candidate_count} 个候选槽位。",
         comparison_rule,

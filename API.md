@@ -113,8 +113,9 @@ Authorization: Bearer <BIRD_API_KEY>
 #### 字段说明（2026-12-11）
 
 - `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
-- VLM 只填关键字段：`qualityScore`、`canIdentify`、`describe`、`categories`、`alias`、`name`、`person`、`confidence`。
-- 其余字段由程序补全：性别/年龄/羽色/健康/标签/稀有度默认值；`bird`/`animal` 按结果名推导；偷吃贼结果 `name=thief` 会置 `bird=false`、`animal=true`、`squirrel=true`。
+- VLM schema 暴露全部 28 字段；核心必填：`qualityScore`、`canIdentify`、`describe`、`categories`、`alias`、`name`、`person`、`confidence`。
+- 性别、年龄、羽色、健康、标签由模型按可见证据填写（可为默认值）；`rarity/rarityReason`、`flock`、`bird/animal` 等布尔由程序补全。
+- 偷吃贼结果 `name=thief` 会置 `bird=false`、`animal=true`、`squirrel=true`；`person` 只返回不丢弃。
 - `No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃；`person` 只返回不丢弃。
 
 #### 音频识别（独立服务）
