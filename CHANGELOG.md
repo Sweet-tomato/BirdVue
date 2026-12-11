@@ -3,6 +3,16 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 主帧选择改为检测分×清晰度加权
+
+背景：旧逻辑 `检测分 × 框面积` 会让“大而糊”的帧或误检大框胜出。
+
+- 新增 `_frame_selection_weight`：`检测分 × (0.45 + 0.30×清晰度归一 + 0.25×面积归一)`，检测分为主项。
+- 主帧仍从有检测框的帧里选；全部无检测框时回退到 Laplacian 方差最大。
+- 日志增加 sharpness/weight 字段；`bestImageIndex` 仍为原始上传顺序的 0 基下标。
+- 新增 `tests/test_best_frame.py` 3 个用例；全套 146 个测试通过。
+- 实测事件 `fef514…` 选出 `bestImageIndex=2`，内部帧序为 `frame2, frame0, frame1`。
+
 ## 2026-12-11 模型 schema 恢复全部 28 字段
 
 - `boss_schema` 暴露全部 28 个 report 字段（类型/enum/上限与契约一致），核心必填仍为 8 个字段。

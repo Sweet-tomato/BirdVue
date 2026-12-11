@@ -232,6 +232,22 @@ def _frame_sharpness(path: Path) -> float:
     return float(cv2.Laplacian(image, cv2.CV_64F).var())
 
 
+def _frame_selection_weight(item: dict[str, Any],
+                            max_area: float,
+                            max_sharpness: float) -> float:
+    """主帧权重：检测分 ×（基础 + 清晰度 + 面积）。
+
+    检测分是主项；清晰度与框面积只做加减权，避免“大而糊”或“误检大框”
+    在面积上单方面胜出。
+    """
+    score = float(item.get("score") or 0)
+    area = float(item.get("area") or 0)
+    sharpness = float(item.get("sharpness") or 0)
+    area_norm = min(1.0, area / max_area) if max_area > 0 else 0.0
+    sharp_norm = min(1.0, sharpness / max_sharpness) if max_sharpness > 0 else 0.0
+    return score * (0.45 + 0.30 * sharp_norm + 0.25 * area_norm)
+
+
 def _select_best_frame(paths: list[Path], request_id: str,
                        runtime: Any | None = None) -> tuple[int, list[Path], dict[str, Any]]:
     """选主帧：检出鸟的帧优先（检测分、检出面积），全部未检出时退回清晰度。
@@ -249,17 +265,18 @@ def _select_best_frame(paths: list[Path], request_id: str,
             log.warning("best_frame_detect_failed requestId=%s error=%s", request_id, error)
             detection = []
     sharpness = [round(_frame_sharpness(path), 1) for path in paths]
+    for item in detection:
+        index = int(item.get("index") or 0)
+        item["sharpness"] = sharpness[index] if 0 <= index < len(sharpness) else 0.0
     detected = [item for item in detection if item.get("box")]
     if detected:
-        # 主帧优先级 = 检测分 × 框面积，让"完整清晰的大鸟"胜过"边缘高分小鸟"。
-        # 不用 (score, area) 元组：score 优先会让只露半张脸但分数高的边缘鸟当主帧。
-        # 不用 score×sqrt(area)：开方压缩面积差异，小目标的劣势被弱化，仍会选错。
-        best = max(
-            detected,
-            key=lambda item: float(item.get("score") or 0) * float(item.get("area") or 0),
-        )
+        max_area = max(float(item.get("area") or 0) for item in detected) or 1.0
+        max_sharpness = max(float(item.get("sharpness") or 0) for item in detected) or 1.0
+        for item in detected:
+            item["weight"] = _frame_selection_weight(item, max_area, max_sharpness)
+        best = max(detected, key=lambda item: float(item.get("weight") or 0))
         best_index = int(best.get("index") or 0)
-        reason = "detection"
+        reason = "detection_weighted"
     else:
         best_index = max(range(len(sharpness)), key=lambda index: sharpness[index]) if sharpness else 0
         reason = "sharpness"
@@ -267,6 +284,8 @@ def _select_best_frame(paths: list[Path], request_id: str,
     detection_cache: dict[str, Any] = {}
     for item in detection:
         index = int(item.get("index") or 0)
+        if detected:
+            item["weight"] = _frame_selection_weight(item, max_area, max_sharpness)
         # focusMeta 为 None 说明该帧检测抛过异常；不缓存，让本地阶段走原路重算，
         # 否则 analyze_local 会拿到 focus_meta=None 直接 AttributeError。
         if 0 <= index < len(paths) and item.get("focusMeta") is not None:
@@ -277,7 +296,9 @@ def _select_best_frame(paths: list[Path], request_id: str,
     log.info("best_frame requestId=%s reason=%s detection=%s sharpness=%s bestIndex=%d order=%s",
              request_id, reason,
              [{"i": item.get("index"), "score": round(float(item.get("score") or 0), 4),
-               "area": int(item.get("area") or 0)} for item in detection],
+               "area": int(item.get("area") or 0),
+               "sharpness": round(float(item.get("sharpness") or 0), 1),
+               "weight": round(float(item.get("weight") or 0), 4)} for item in detection],
              sharpness, best_index, [path.name for path in ordered])
     return best_index, ordered, detection_cache
 

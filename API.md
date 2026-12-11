@@ -252,6 +252,7 @@ GET /v1/results/{requestId}
 - 顶层 `deviceId`/`eventId`/`capturedAt` 原样回显提交值，缺失时为 `null`；`frameCount` 为提交帧数。
 - `scientificName` 取 `report.categories`，`commonName` 取 `report.name`，`confidence` 取 `report.confidence`。
 - `report` 固定 28 字段，顺序即契约顺序，`bestImageIndex` 位于 `animal` 与 `confidence` 之间。
+- `bestImageIndex` 是原始上传顺序的 0 基下标。主帧选择：有检测框的帧按 `检测分 × (0.45 + 0.30×清晰度归一 + 0.25×面积归一)` 加权取最大；全部无检测框时取 Laplacian 方差最大的帧。
 - `meta` 为复核过程信息：`decisionSource`/`reviewMode`/`reviewTrigger` 说明判定路径，`traits` 为候选性状子句统计，`geographicPrior` 为地理先验摘要（未传 location 时为 `null`），`usage` 为豆包 token 用量，`vlmStatus` 为 `ok`/`error`/`skipped`。
 - 失败时 `status` 为 `error`，错误信息在 `error` 字段。
 
