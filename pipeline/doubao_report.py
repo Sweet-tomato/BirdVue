@@ -1121,6 +1121,51 @@ def choose_prompt_mode(local_result, review_trigger=None):
     return "evidence_full" if local_result.get("risk", {}).get("needsReview") else "fast"
 
 
+HEALTH_STATUS_LABELS = {
+    8000: "healthy",
+    8001: "sick",
+    8002: "injured",
+    8003: "stressed",
+}
+HEALTH_STATUS_KEYWORDS = {
+    8002: ("injur", "wound", "bleed", "broken", "fractur", "missing leg", "missing eye"),
+    8001: ("sick", "ill", "disease", "infection", "discharge", "letharg", "emaciat", "unhealthy"),
+    8003: ("stress", "distress", "panting", "agitat"),
+    8000: ("healthy", "normal", "no visible", "no obvious", "good visible"),
+}
+
+
+def _infer_health_status(description):
+    lowered = str(description or "").casefold()
+    for status in (8002, 8001, 8003, 8000):
+        if any(term in lowered for term in HEALTH_STATUS_KEYWORDS[status]):
+            return status
+    return None
+
+
+def normalize_health_status(report):
+    """Keep healthStatus consistent with healthIssues and healthDescription."""
+    status = report.get("healthStatus")
+    if status not in HEALTH_STATUS_LABELS:
+        status = 8000
+    issues = report.get("healthIssues") or []
+    inferred = _infer_health_status(report.get("healthDescription"))
+    if status == 8000:
+        if inferred in (8001, 8002, 8003):
+            status = inferred
+        elif issues:
+            status = 8001
+    else:
+        if not issues and inferred not in (8001, 8002, 8003):
+            status = 8000
+        elif inferred in (8001, 8002, 8003) and inferred != status:
+            status = inferred
+    report["healthStatus"] = status
+    if status == 8000:
+        report["healthIssues"] = []
+    return report
+
+
 def complete_report(report):
     """Fill the non-model report fields and derive animal booleans by rule."""
     defaults = {
@@ -1169,6 +1214,7 @@ def complete_report(report):
         report["bird"] = True
         # Co-visible animals keep the flags set by enforce_candidate_decision /
         # the VLM; only a pure bird result stays animal=false.
+    normalize_health_status(report)
     return report
 
 
@@ -1869,7 +1915,7 @@ Challenge rule: a final answer is still restricted to the supplied candidate slo
 严格评估以下八项特征：喙、眼圈、冠羽、面部/头部图纹、翼斑、尾形、体色、眼周裸皮与虹膜颜色。体色评估整体色调及上体与下体的对比；眼周裸皮评估眼周或眼后裸皮与虹膜颜色，其与羽状眼圈不同。每项都要给出状态判断、诊断性判断，以及它真正能区分的其它候选槽位。面罩、眉纹、颊斑、顶纹或边界清晰的头部色块等可见面部/头部图纹应与冠羽分开。多数鸟共有的宽泛特征不算物种证据；不得按科级刻板印象推断喙形、冠羽、面部图纹或羽色。一般性的粗喙或深色喙、平滑头部或无冠羽、宽泛的棕/红褐翼色，除非已知确切的可见形状或图案能排除某个具名竞争候选，否则不算物种特异。体色偏深/偏浅，或虹膜与裸皮偏浅/偏深，仅在对比候选已知恰好在该维度不同时才属物种特异；不知道确切对比时按共有特征处理。下文相对差异说明给出了已提供候选对的确切对比维度：明确列出的维度视为已知，须目视评估，不得按共有特征处理。不可观察的特征不得声称具有物种诊断性，也不得声称能区分任何候选。绝不虚构隐藏特征或图像不支持的对比。
 name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名。除非直接可见，不得推断性别、年龄、羽色、健康问题、行为或标签。证据缺失时如实留空，不要编造；但字段不能省略，无法判断时用 Unknown/8000/空数组。
 无可靠别名或亚科时不要编造。
-健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
+健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；healthStatus 数字映射：8000=外观健康、8001=外观病态、8002=外观受伤、8003=外观应激；healthStatus 必须与 healthDescription、healthIssues 一致，正常描述用 8000，异常描述用对应状态码。出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
 置信度规则：report.confidence 是本次结果可信度（0-1），不是单纯的物种相似度。按结果类型给分：物种结果：物种判定正确、证据充分 0.8-1.0；部分支持 0.5-0.7；勉强匹配 0.1-0.4（低于 0.5 的物种结论会被下游过滤）。Unknown Bird：只有确实无法在任何候选间做出选择时才使用；confidence 反映拒选依据，通常 0.3-0.6，不要因为“鸟可见”就给高分。No Bird / thief：对判断本身的信心，按证据给分，不要一律填 0。不要用物种相似度压低 Unknown Bird；结果可信度高不代表物种已定。review.notes 中用一句话解释你的置信度理由。
 """
         + TAG_GUIDE

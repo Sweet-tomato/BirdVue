@@ -117,6 +117,7 @@ Authorization: Bearer <BIRD_API_KEY>
 - `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
 - VLM schema 暴露全部 28 字段，且 28 个字段全部必填；无法判断时用 `Unknown`/`8000`/空数组，不得省略。
 - 性别、年龄、羽色、健康、标签由模型按可见证据填写（可为默认值）；`rarity/rarityReason`、`flock`、`bird/animal` 等布尔由程序补全。
+- `healthStatus` 枚举：8000=外观健康、8001=外观病态、8002=外观受伤、8003=外观应激；服务会把 `healthStatus` 与 `healthDescription`/`healthIssues` 做一致性校正，正常描述强制 8000。
 - `animal` 表示除鸟和偷吃贼以外的其它小动物；纯鸟结果 `animal=false`。
 - 同框规则：鸟与松鼠/蛇/鼠/浣熊/负鼠同框时主结果仍为鸟，但对应布尔置 true；鸟与猫/狗等其它小动物同框时 `animal=true`。
 - `confidence` 定义为“结果可信度”，不是物种相似度：物种结果看定种信心；`Unknown Bird` 看“有鸟但无法鉴定”这个结论的信心；`No Bird`/`thief` 看判断本身的信心。
