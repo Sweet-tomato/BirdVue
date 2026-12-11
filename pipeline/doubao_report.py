@@ -1307,13 +1307,13 @@ def enforce_candidate_decision(
         report["name"] = "Unknown Bird"
         report["categories"] = "Unknown"
         report["alias"] = ""
+    else:
+        raise ValueError(f"Unsupported review decision: {decision}")
     if squirrel_result and decision != "candidate":
         report["canIdentify"] = False
         report["name"] = "Squirrel"
         report["categories"] = "Squirrel"
         report["alias"] = ""
-    else:
-        raise ValueError(f"Unsupported review decision: {decision}")
     review["evidencePolicy"] = {
         "mode": evidence_policy["mode"],
         "top1Top2StructuredFields": evidence_policy["top1Top2StructuredFields"],
@@ -1884,14 +1884,13 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             "返回报告与审核证据，保留共存的 animal/person 布尔字段。"
         )
         content = [{"type": "input_text", "text": user_instruction}]
-        if gate.get("reason") == "squirrel_passthrough":
+        if gate.get("squirrelHint"):
             content.append({
                 "type": "input_text",
                 "text": (
-                    "Detector found no bird, but the scene router suggests a squirrel or other "
-                    "non-bird animal may be present. If it is a squirrel, use decision reject_all and set "
-                    "name/categories to \"Squirrel\"; fill person honestly, and return no_bird only when "
-                    "no bird or squirrel is visible."
+                    "The scene router suggests a squirrel (偷吃贼) may be present. If the visible animal is a "
+                    "squirrel, use decision reject_all and set name/categories to \"Squirrel\"; fill person "
+                    "honestly; otherwise report the bird normally."
                 ),
             })
         for index, image in enumerate(event_images):
@@ -1912,14 +1911,13 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             ])
     else:
         content = [{"type": "input_text", "text": user_instruction}]
-        if gate.get("reason") == "squirrel_passthrough":
+        if gate.get("squirrelHint"):
             content.append({
                 "type": "input_text",
                 "text": (
-                    "Detector found no bird, but the scene router suggests a squirrel or other "
-                    "non-bird animal may be present. If it is a squirrel, use decision reject_all and set "
-                    "name/categories to \"Squirrel\"; fill person honestly, and return no_bird only when "
-                    "no bird or squirrel is visible."
+                    "The scene router suggests a squirrel (偷吃贼) may be present. If the visible animal is a "
+                    "squirrel, use decision reject_all and set name/categories to \"Squirrel\"; fill person "
+                    "honestly; otherwise report the bird normally."
                 ),
             })
         content.append(
