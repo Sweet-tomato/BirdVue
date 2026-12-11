@@ -3,6 +3,14 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 同框动物布尔
+
+- 鸟与松鼠/蛇/鼠/浣熊/负鼠同框：主结果仍是鸟，但对应具体布尔置 true；程序也从 `review.animalType` 兜底置位。
+- 鸟与猫/狗等其它小动物同框：保留模型设置的 `animal=true`，不再被 `complete_report` 强制改 false。
+- 纯鸟结果仍 `animal=false`；`thief` 结果仍 `animal=false`。
+- 删除 `reject_all + animalType` 自动改判 thief 的兜底，避免鸟为主结果时被误改成 thief。
+- 新增单测；全套 154 个测试通过。历史数据里没有找到鸟+松鼠同框样本，未做实拍验证。
+
 ## 2026-12-11 animal 语义收敛为“其它小动物”
 
 - `animal` 只表示除鸟和偷吃贼以外的其它小动物；鸟、`Unknown Bird`、`thief` 结果一律 `animal=false`。
