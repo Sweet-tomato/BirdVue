@@ -3,6 +3,12 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-11 birdCount 缺失时为空
+
+- 删除 birdCount 回退到本地检测框计数的逻辑；VLM 未返回有效值时输出 0。
+- 遵循“字段不降级、为空就好”：不把检测框数量伪装成鸟只数。
+- 全套 156 个测试通过。
+
 ## 2026-12-11 返回 birdBox 坐标
 
 - `create_focus_view` 记录主检测框归一化坐标 `boxNorm` 和原始宽高。

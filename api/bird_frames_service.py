@@ -152,8 +152,9 @@ def _final_result(output: dict[str, Any], *, request_id: str,
     ):
         report_data["birdCount"] = review_bird_count
     else:
-        focus = local.get("birdFocus") or {}
-        report_data.setdefault("birdCount", int(focus.get("birdCount") or 0))
+        # The VLM did not return a valid birdCount; leave it empty rather than
+        # falling back to detection-box counts (which over-count).
+        report_data.setdefault("birdCount", 0)
     primary = review.get("primaryFrameIndex")
     if (
         frame_order

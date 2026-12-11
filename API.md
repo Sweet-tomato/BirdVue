@@ -264,7 +264,7 @@ GET /v1/results/{requestId}
 - `report` = 28 个业务字段 + `birdCount` + `birdBox` + `bestImageIndex`，顺序即契约顺序；顺序为 `birdCount` → `birdBox` → `bestImageIndex` → `confidence`。
 - `birdBox` 为主帧中主鸟检测框，归一化 `[x1, y1, x2, y2]`，相对主帧宽高（0–1）；无检测框时为空数组。
 - `birdCount` 由 VLM 的 `review.birdCount` 决定：按事件去重后的鸟只数，同一只鸟多帧只算 1，不按检测框计数。
-- VLM 未返回有效 `birdCount` 时，回退到主帧不同检测框数量。
+- VLM 未返回有效 `birdCount` 时为空（0），不再回退到检测框计数，避免把框数当鸟数。
 - `bestImageIndex` 是原始上传顺序的 0 基下标。
 - 优先采用 VLM `review.primaryFrameIndex`（1 基处理顺序）映射回原始顺序；缺失或越界时回退到本地主帧权重：`检测分 × (0.45 + 0.30×清晰度归一 + 0.25×面积归一)`，全部无检测框时取 Laplacian 方差最大帧。
 - 多帧候选融合为 `primary_frame`：本地 BioCLIP 只用主帧，额外帧仍送 VLM 但不参与本地 embedding，避免不同帧的多只鸟混合特征。
