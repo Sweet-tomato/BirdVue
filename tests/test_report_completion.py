@@ -75,7 +75,7 @@ class ReportCompletionTests(unittest.TestCase):
         self.assertIn("thief", schema["properties"]["review"]["properties"]["decision"]["enum"])
         self.assertEqual(
             set(schema["properties"]["review"]["properties"]["animalType"]["enum"]),
-            {"squirrel", "snake", "rat", "raccoon", "opossum", "unknown"},
+            {"squirrel", "snake", "rat", "raccoon", "opossum", None},
         )
         self.assertIn("animalType", schema["properties"]["review"]["required"])
 

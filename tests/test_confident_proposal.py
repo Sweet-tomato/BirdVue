@@ -77,7 +77,7 @@ class ConfidentProposalTests(unittest.TestCase):
         self.assertTrue(status["overrodeCandidate"])
         self.assertEqual(rep["categories"], "Acridotheres fuscus")
         self.assertEqual(rep["name"], "Jungle Myna")
-        self.assertLessEqual(rep["confidence"], 0.4)
+        self.assertAlmostEqual(rep["confidence"], 0.9)
         self.assertEqual(rev["openSetProposal"]["overrodeCandidate"]["stableId"], "avibase-B483CC1C")
 
     @needs_registry

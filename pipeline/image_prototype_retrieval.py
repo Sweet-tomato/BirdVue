@@ -19,6 +19,17 @@ class PrototypeGallery:
     metadata: dict
 
 
+@dataclass(frozen=True)
+class MultiVectorGallery:
+    """Schema 2: one L2-normalized vector per reference image, grouped by species."""
+
+    vectors: np.ndarray
+    species_index: np.ndarray  # species_index[i]:species_index[i + 1] -> species i
+    species: tuple[dict, ...]
+    counts: np.ndarray
+    metadata: dict
+
+
 def _sha256_path(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -69,7 +80,18 @@ def load_prototype_gallery(
         raise FileNotFoundError(path)
 
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if int(manifest.get("schemaVersion", -1)) != 1:
+    schema_version = int(manifest.get("schemaVersion", -1))
+    if schema_version == 2:
+        gallery, status = load_multivector_gallery(
+            path,
+            manifest,
+            registry_by_id,
+            expected_dimension=expected_dimension,
+            expected_model_sha256=expected_model_sha256,
+        )
+        status["loadLatencyMs"] = round((time.perf_counter() - started) * 1000)
+        return gallery, status
+    if schema_version != 1:
         raise ValueError("Unsupported image prototype manifest schema")
     model = manifest.get("model") or {}
     if model.get("architecture") != expected_architecture:
@@ -153,9 +175,114 @@ def load_prototype_gallery(
     }
 
 
+def load_multivector_gallery(
+    path,
+    manifest,
+    registry_by_id,
+    *,
+    expected_dimension,
+    expected_model_sha256,
+):
+    """Load and validate a schema-2 per-image gallery.
+
+    Species identity comes from the runtime registry (matched by scientific
+    name -> stableId), so vectors can never attach to an unknown species.
+    """
+
+    model = manifest.get("model") or {}
+    if model.get("weightsSha256") != expected_model_sha256:
+        raise ValueError("Gallery/model weight identities differ")
+    if int(model.get("embeddingDimension", -1)) != int(expected_dimension):
+        raise ValueError("Gallery/model embedding dimensions differ")
+    if manifest.get("aggregation") != "per_image_vectors":
+        raise ValueError("Unsupported image gallery aggregation")
+
+    root = Path(path).parent
+    files = manifest.get("files") or {}
+
+    def checked(entry_name, asset_name):
+        entry = files.get(entry_name) or {}
+        asset = root / str(entry.get("file") or asset_name)
+        if not asset.is_file():
+            raise FileNotFoundError(asset)
+        if entry.get("sha256") and _sha256_path(asset) != entry["sha256"]:
+            raise ValueError(f"Gallery asset SHA-256 mismatch: {asset}")
+        return asset
+
+    vectors = np.load(checked("vectors", "vectors.npy"), allow_pickle=False).astype(np.float32)
+    species_index = np.load(
+        checked("speciesIndex", "species_index.npy"), allow_pickle=False
+    ).astype(np.int64)
+    entries = manifest.get("species") or []
+    species_count = len(entries)
+    image_count = int(manifest.get("imageCount", -1))
+    expected_shape = (image_count, int(expected_dimension))
+    if vectors.shape != expected_shape:
+        raise ValueError(
+            f"Gallery vector shape mismatch: expected={expected_shape}, actual={vectors.shape}"
+        )
+    declared = (files.get("vectors") or {}).get("shape")
+    if declared and tuple(int(value) for value in declared) != vectors.shape:
+        raise ValueError("Gallery manifest declares a different vector shape")
+    if species_index.shape != (species_count + 1,) or species_index[0] != 0:
+        raise ValueError("Gallery species index has the wrong shape")
+    if not np.all(np.diff(species_index) > 0) or species_index[-1] != image_count:
+        raise ValueError("Gallery species index is not contiguous")
+    if not np.isfinite(vectors).all():
+        raise ValueError("Gallery vectors contain non-finite values")
+    norms = np.linalg.norm(vectors, axis=1)
+    if not np.allclose(norms, 1.0, atol=1e-4, rtol=1e-4):
+        raise ValueError("Gallery vectors are not L2-normalized")
+
+    registry_names = {}
+    for row in registry_by_id.values():
+        registry_names.setdefault(_name_key(row.get("scientificName")), []).append(row["stableId"])
+    canonical_rows = []
+    stable_ids = []
+    for index, entry in enumerate(entries):
+        matches = registry_names.get(_name_key(entry.get("scientificName")), [])
+        if len(matches) != 1:
+            raise ValueError(
+                f"Gallery species does not resolve to one registry stableId: "
+                f"{entry.get('scientificName')!r} -> {matches}"
+            )
+        stable_id = matches[0]
+        stable_ids.append(stable_id)
+        count = int(species_index[index + 1] - species_index[index])
+        if count != len(entry.get("images") or []):
+            raise ValueError(f"Gallery image count differs for {entry.get('scientificName')!r}")
+        canonical_rows.append(
+            {**registry_by_id[stable_id], "gallerySpeciesIndex": index, "trainCount": count}
+        )
+    if len(set(stable_ids)) != len(stable_ids):
+        raise ValueError("Gallery stableIds must be unique")
+
+    gallery = MultiVectorGallery(
+        vectors=np.ascontiguousarray(vectors),
+        species_index=species_index,
+        species=tuple(canonical_rows),
+        counts=np.diff(species_index).astype(np.int32),
+        metadata=manifest,
+    )
+    return gallery, {
+        "available": True,
+        "reason": "loaded",
+        "schemaVersion": 2,
+        "manifest": str(Path(path).resolve()),
+        "speciesCount": species_count,
+        "trainSampleCount": image_count,
+    }
+
+
+def _name_key(value):
+    return " ".join(str(value or "").split()).casefold()
+
+
 def score_prototype_candidates(query, gallery, top_k=5):
     if gallery is None:
         return []
+    if isinstance(gallery, MultiVectorGallery):
+        return _score_multivector_candidates(query, gallery, top_k)
     vector = np.asarray(query, dtype=np.float32).reshape(-1)
     if vector.shape != (gallery.embeddings.shape[1],) or not np.isfinite(vector).all():
         raise ValueError("Query embedding is invalid for the prototype gallery")
@@ -184,6 +311,49 @@ def score_prototype_candidates(query, gallery, top_k=5):
                 "prototypeRank": len(rows) + 1,
                 "prototypeSimilarity": round(float(scores[int(index)]), 6),
                 "prototypeSupportCount": int(gallery.counts[int(index)]),
+            }
+        )
+    return rows
+
+
+def _score_multivector_candidates(query, gallery, top_k=5):
+    """Species score = mean of its two most similar reference images."""
+
+    vector = np.asarray(query, dtype=np.float32).reshape(-1)
+    if vector.shape != (gallery.vectors.shape[1],) or not np.isfinite(vector).all():
+        raise ValueError("Query embedding is invalid for the image gallery")
+    norm = float(np.linalg.norm(vector))
+    if norm <= 1e-12:
+        raise ValueError("Query embedding has zero norm")
+    image_scores = gallery.vectors @ (vector / norm)
+    ranked = []
+    for index, item in enumerate(gallery.species):
+        block = np.sort(
+            image_scores[gallery.species_index[index]:gallery.species_index[index + 1]]
+        )[::-1]
+        ranked.append((float(block[:2].mean()), float(block[0]), index))
+    ranked.sort(key=lambda row: (-row[0], row[2]))
+    rows = []
+    for mean_top2, top1, index in ranked[: max(0, int(top_k))]:
+        item = gallery.species[index]
+        rows.append(
+            {
+                "rank": len(rows) + 1,
+                "stableId": item["stableId"],
+                "scientificName": item["scientificName"],
+                "commonName": item.get("commonName") or item["scientificName"],
+                "order": item.get("order", ""),
+                "family": item.get("family", ""),
+                "familyEnglishName": item.get("familyEnglishName", ""),
+                "genus": item.get("genus", ""),
+                "modelScientificName": item.get("modelScientificName", item["scientificName"]),
+                "taxonomyMatchMethod": "image_prototype_stable_id",
+                "candidateSource": "image_prototype_gallery",
+                "scoreSpace": "bioclip25_image_image_cosine_top2_mean",
+                "prototypeRank": len(rows) + 1,
+                "prototypeSimilarity": round(mean_top2, 6),
+                "prototypeTop1Similarity": round(top1, 6),
+                "prototypeSupportCount": int(gallery.counts[index]),
             }
         )
     return rows

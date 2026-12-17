@@ -69,6 +69,35 @@ class FrameGateTests(unittest.TestCase):
         status = frame_gate_decision(data, {"enabled": True, "allowSquirrel": False})
         self.assertEqual(status["indexes"], [])
         self.assertEqual(status["reason"], "no_bird_frames")
+    def test_snake_below_raised_threshold_is_dropped(self):
+        data = {
+            "frameFocus": [{"score": 0.0}],
+            "sceneRouter": {"birdScore": 0.05, "intruderCategory": "snake", "intruderScores": {"snake": 0.23}},
+        }
+        settings = {"enabled": True, "intruderMinimumScores": {"snake": 0.26, "opossum": 0.26}}
+        status = frame_gate_decision(data, settings)
+        self.assertEqual(status["indexes"], [])
+        self.assertEqual(status["reason"], "no_bird_frames")
+
+    def test_snake_above_raised_threshold_passes(self):
+        data = {
+            "frameFocus": [{"score": 0.0}, {"score": 0.0}],
+            "sceneRouter": {"birdScore": 0.05, "intruderCategory": "snake", "intruderScores": {"snake": 0.27}},
+        }
+        settings = {"enabled": True, "intruderMinimumScores": {"snake": 0.26, "opossum": 0.26}}
+        status = frame_gate_decision(data, settings)
+        self.assertEqual(status["indexes"], [0, 1])
+        self.assertEqual(status["reason"], "intruder_passthrough")
+
+    def test_opossum_uses_category_threshold(self):
+        data = {
+            "frameFocus": [{"score": 0.0}],
+            "sceneRouter": {"birdScore": 0.05, "intruderCategory": "opossum", "intruderScores": {"opossum": 0.24}},
+        }
+        settings = {"enabled": True, "intruderMinimumScores": {"snake": 0.26, "opossum": 0.26}}
+        status = frame_gate_decision(data, settings)
+        self.assertEqual(status["indexes"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

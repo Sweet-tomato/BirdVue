@@ -193,7 +193,6 @@ def apply_visual_consensus_guard(report, doubao_meta, local_result, config):
     fallback_level = settings.get("fallbackLevel", "genus")
     guarded_report["canIdentify"] = False
     guarded_report["bird"] = True
-    guarded_report["animal"] = True
     guarded_report["alias"] = ""
     guarded_report["confidence"] = min(0.4, float(guarded_report.get("confidence") or 0.0))
     if fallback_level == "genus" and genus:

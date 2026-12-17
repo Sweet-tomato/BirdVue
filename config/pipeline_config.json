@@ -55,9 +55,9 @@
     "filterMode": "hard",
     "minPoolSpecies": 20,
     "maxBonus": 0.0,
-    "dataFile": "../models/geographic/species_support_grid.json",
-    "expectedSha256": "b395b381fcf17fa77c9ce1facfad767607fd91e35f0c90565d5807127b841602",
-    "note": "Hard local-species filter (2026-11-25): when the device supplies a valid WGS84 location inside coverage (China + North America, 473 cells, eBird/GBIF-derived), BioCLIP similarity for species without support in the containing 3-degree cell is suppressed, so Top5 only ranks the local avifauna. Outside coverage, missing location, or pool < minPoolSpecies falls back to the full taxonomy (neutral). Only valid when the photographed bird is physically at the device location; screen/remote-stream imagery must not send location."
+    "dataFile": "../models/geographic/species_support_grid_combined.json",
+    "expectedSha256": "d8ca7052325a7472f2810ce2d15b122cb144b03ea39fb181c068dc1795fedbf3",
+    "note": "Hard local-species filter (2026-12-15): merged asset = China 3-degree grid (70-140E 15-55N, 293 cells) + North America 3-degree grid (126-66W 24-50N, 180 cells) + US CONUS 1-degree grid (-125--66E 24-50N, 1455 cells). Overlapping coverage resolves to the finest containing cell (1-degree wins over 3-degree); equal-size overlaps stay ambiguous and fall back neutral. Built from GBIF eBird Observation Dataset facets (datasetKey 4fa7b334-ce0d-4e88-aaae-2e0c138d049e, CC BY 4.0, year 2010-2026), mapped to AviList v2025b stableIds. Year-round membership only: no month breakdown, maxBonus stays 0 and weights do not affect ranking. Outside coverage, missing location, or pool < minPoolSpecies falls back to the full taxonomy (neutral). Only valid when the photographed bird is physically at the device location; screen/remote-stream imagery must not send location."
   },
   "review": {
     "defaultMode": "auto",
@@ -65,23 +65,17 @@
     "minimumSupportingFeatures": 3,
     "maxCandidates": 5,
     "forceCandidate": true,
-    "forceAllowsUnknown": true
+    "forceAllowsUnknown": true,
+    "relaxDomesticMorph": true,
+    "note": "White/domestic morphs may use color/shape shared features when head visible, quality >=50, no conflicts, support>=2 and confidence>=0.6."
   },
   "outputFilter": {
     "enabled": true,
+    "dropPersonAlways": true,
     "lowConfidenceSpeciesThreshold": 0.5,
-    "highConfidenceGenusThreshold": 0.5,
-    "note": "2026-12-10: dirty-result gate before returning to callers. (2) Unknown/Unknown Bird results with confidence < unknownConfidenceThreshold are dropped (No Bird stays exempt); (3) names that are non-bird animal labels (squirrel/snake/rat/thief/...) and do not resolve to AviList are dropped, while real birds such as 'Squirrel Cuckoo' are kept; (4) species-level results with confidence < lowConfidenceSpeciesThreshold and 'Uncertain <Genus> species' with confidence >= highConfidenceGenusThreshold are dropped. Sync /v1/identify returns 422 dirty_result with reasons; async jobs are marked filtered, skip callbackUrl delivery and polling returns 422. Unknown / No Bird names are not filtered by the confidence rules. Accepted open-set proposals are exempt from the low-confidence rules (exemptOpenSetEscape) because their confidence is intentionally capped below 0.5. 2026-12-11: No Bird results are dropped entirely (dropNoBirdResults). Squirrel-only results are kept via allowedAnimalNames because the VLM writes name/categories=\"Squirrel\" for 偷吃贼 events. 2026-12-11: squirrel-only output uses name/categories \"thief\" per product. 2026-12-11: person is reported but never used to drop an event (bird+person events pass). 2026-12-11: thief/squirrel outputs require confidence >= thiefMinimumConfidence (0.5); low-confidence fallback thief is dropped.",
-    "dropNoBirdFrames": true,
-    "unknownConfidenceThreshold": 0.4,
-    "exemptOpenSetEscape": true,
-    "dropNoBirdResults": true,
-    "allowedAnimalNames": [
-      "Squirrel",
-      "thief",
-      "偷吃贼"
-    ],
-    "thiefMinimumConfidence": 0.5
+    "note": "2026-12-17: dirty-result gate before returning to callers. (1) person=true drops the whole event regardless of species; (2) Unknown/Unknown Bird results with confidence < unknownConfidenceThreshold keep the event but clear the name (No Bird stays exempt); (3) genus/family decisions keep the event but clear the name so only explicit species labels are returned; clearing the name also clears report.categories and the top-level commonName/scientificName; (4) names that are non-bird animal labels (squirrel/snake/rat/thief/...) and do not resolve to AviList are dropped, while real birds such as 'Squirrel Cuckoo' are kept; (5) species-level results with confidence < lowConfidenceSpeciesThreshold are dropped. Sync /v1/identify returns 422 dirty_result with reasons; async jobs are marked filtered, skip callbackUrl delivery and polling returns 422.",
+    "dropNoBirdFrames": false,
+    "unknownConfidenceThreshold": 0.4
   },
   "supplementalCandidates": {
     "catalog": "AviList-v2025b-missing-640",
@@ -93,10 +87,33 @@
     "useDuringExistingOrForcedReview": true
   },
   "imagePrototypeGallery": {
-    "enabled": false,
+    "enabled": true,
     "optional": true,
-    "mode": "off",
-    "note": "Disabled for deployment."
+    "manifestFile": "../models/image_gallery/gallery.json",
+    "mode": "candidate_injection",
+    "calibrationStatus": "approved",
+    "queryView": "combined",
+    "maximumInjectedCandidates": 1,
+    "requiresBirdPresence": true,
+    "birdPresenceGate": "scene_router",
+    "minimumSimilarity": 0.75,
+    "minimumMargin": 0.05,
+    "allowedStableIds": [
+      "avibase-C9ABA616",
+      "avibase-B1F0CC82",
+      "avibase-DAC2B38A",
+      "avibase-F941AAD3",
+      "avibase-CB5469E1",
+      "avibase-F23A2F38",
+      "avibase-65BCBB64",
+      "avibase-B483CC1C",
+      "avibase-89431E9F",
+      "avibase-240E3390",
+      "avibase-549BEA0C",
+      "avibase-4E74AE22",
+      "avibase-B488AB70"
+    ],
+    "note": "2026-12-17: schema-2 per-image gallery (13 common species, 369 camera images, BioCLIP ViT-H-14 image vectors). Species score = mean of its two nearest reference images. Adds at most one review candidate per event; it is never final species evidence, the review model must still confirm it. Thresholds (similarity 0.75, margin 0.05) calibrated by leave-one-out on the gallery: 84% of in-gallery images pass (84% of those correct); they cannot reject out-of-gallery species (34% of 140 images from 6 other species still pass), so the review model is the gate. Gallery candidates obey the hard geographic filter."
   },
   "identificationCards": {
     "mode": "off",
@@ -115,24 +132,23 @@
     "allowConfidentProposal": true,
     "proposalMinimumVisibleFeatures": 2,
     "proposalMinimumQuality": 50,
-    "proposalConfidenceCap": 0.5,
+    "proposalMinimumConfidence": 0.45,
     "proposalOverrideCandidate": true,
     "proposalOverrideMinEvidence": 3,
-    "proposalOverrideConfidenceCap": 0.4,
     "proposalGeoBypassMinEvidence": 3,
     "proposalMaximumBioCLIPRank": 10,
-    "note": "Single call per event. When the review model is confident and the visible evidence contradicts every supplied candidate, it may name one species outside the shortlist (outsideCandidates); the program resolves that name against AviList and only then returns it, with confidence capped at proposalConfidenceCap. The proposed species must fall inside the local BioCLIP Top proposalMaximumBioCLIPRank (10); rank is looked up in the open-set candidate pool and proposals outside it are rejected with proposal_outside_bioclip_top_rank. With proposalOverrideCandidate the proposal may also replace a first-pass candidate when it names that candidate's rank as contradicted, carries at least proposalOverrideMinEvidence visible evidence, and shares the candidate's family; confidence is then capped at proposalOverrideConfidenceCap. When the hard geographic filter restricted the candidate pool, the model still sees the device coordinates and may bypass the filter with a non-local species if it provides at least proposalGeoBypassMinEvidence visible evidence; the decision is audited as geoFilterBypassed. Candidate-pool escapes and API contract are otherwise unchanged. 2026-12-10: outsideCandidates must carry a confidence (0-1); proposals below proposalMinimumConfidence (0.6) are rejected. Proposals inside the local filtered pool must rank within proposalMaximumBioCLIPRank (10); species outside the local pool are treated as vagrants, skip the rank gate, and need at least proposalVagrantMinEvidence (3) visible evidence items.",
-    "proposalMinimumConfidence": 0.6,
-    "proposalVagrantMinEvidence": 3
+    "prototypeMaximumRank": 1,
+    "prototypeMinimumSimilarity": 0.75,
+    "note": "Single call per event. When the review model is confident and the visible evidence contradicts every supplied candidate, it may name one species outside the shortlist (outsideCandidates); the program resolves that name against AviList and only then returns it, with the model-reported confidence kept unchanged. The proposed species must fall inside the local BioCLIP Top proposalMaximumBioCLIPRank (10); rank is looked up in the open-set candidate pool and proposals outside it are rejected with proposal_outside_bioclip_top_rank. With proposalOverrideCandidate the proposal may also replace a first-pass candidate when it names that candidate's rank as contradicted, carries at least proposalOverrideMinEvidence visible evidence, and shares the candidate's family; confidence is then kept as reported. When the hard geographic filter restricted the candidate pool, the model still sees the device coordinates and may bypass the filter with a non-local species if it provides at least proposalGeoBypassMinEvidence visible evidence; the decision is audited as geoFilterBypassed. Candidate-pool escapes and API contract are otherwise unchanged."
   },
   "experimentalClassifierHead": {
     "enabled": false,
     "decisionRole": "disabled"
   },
   "multiFrame": {
-    "candidateFusion": "primary_frame",
+    "candidateFusion": "score_mean",
     "sendAllFramesToVlm": true,
-    "note": "2026-12-11: primary frame only; extra frames are sent to VLM but not fused into the local candidate embedding, to avoid mixing different birds across frames. One-frame multiple birds use the primary crop only."
+    "note": "Three consecutive frames of one camera event; candidates fused by score_mean, all three images sent to Doubao."
   },
   "visualConsensusGuard": {
     "enabled": false,
@@ -172,11 +188,13 @@
   "frameGate": {
     "enabled": true,
     "minimumFrameScore": 0.05,
-    "note": "2026-12-10: per-frame bird-detector gate. Only frames with detector score >= minimumFrameScore are sent to Doubao (1-3 frames). When no frame has a detected bird but the scene-router squirrel hint fires (squirrelScore >= squirrelMinimumScore and squirrelScore - birdScore >= squirrelMargin), the event still passes with all frames so Doubao can report squirrel/animal flags; otherwise Doubao is skipped and the event is dropped (decisionSource=local_detection_gate_no_bird, outputFilter.dropNoBirdFrames). Measured on 50 squirrel events / 105 no-bird events / 50 species events: threshold 0.15 with margin 0.05 passes 44/50 squirrel events (plus 41/50 already caught by bird detection), leaks 4/105 no-bird events, and never fires on species events. 2026-12-11: intruder hint generalizes to snake/rat/raccoon/opossum router prompts; any intruder above intruderMinimumScore and leading birdScore by intruderMargin passes frames. Calibrated 2026-12-11 on 50 squirrel + 105 no-bird events: squirrel threshold 0.15/margin 0.05 keeps 43/50 with 12/105 no-bird false hints (cost only); non-squirrel categories need 0.21/0.08 to avoid snake/opossum text false positives.",
+    "note": "2026-12-17: per-frame bird-detector gate. Only frames with detector score >= minimumFrameScore are sent to Doubao, capped at 2 frames (best frame plus the strongest other frame) unless the intruder passthrough fires. When no frame has a detected bird, the local chain is skipped after a single scene-router pass on the best frame and the event is returned as No Bird (or Unknown Bird when the router leans to bird); it is not dropped, because outputFilter.dropNoBirdFrames is false. When the scene-router intruder hint fires (intruder score >= intruderMinimumScore and intruder score - birdScore >= intruderMargin), the event runs the full chain and all frames are sent so Doubao can report squirrel/animal flags. Squirrel thresholds: squirrelMinimumScore 0.15, squirrelMargin 0.05 (measured 2026-12-10 on 50 squirrel / 105 no-bird / 50 species events: passes 44/50 squirrel events, leaks 4/105 no-bird events, never fires on species events).",
     "allowSquirrel": true,
     "squirrelMinimumScore": 0.15,
     "squirrelMargin": 0.05,
-    "intruderMinimumScore": 0.21,
-    "intruderMargin": 0.08
+    "intruderMinimumScores": {
+      "snake": 0.26,
+      "opossum": 0.26
+    }
   }
 }

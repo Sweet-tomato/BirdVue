@@ -63,6 +63,21 @@ def _weight(value):
     return float(value)
 
 
+def _cell_area(cell):
+    west, south, east, north = cell["bounds"]
+    return (east - west) * (north - south)
+
+
+def _select_cell(cells):
+    """Pick the finest containing cell; same-resolution overlaps stay ambiguous."""
+    if not cells:
+        return None
+    ranked = sorted(cells, key=_cell_area)
+    if len(ranked) > 1 and _cell_area(ranked[0]) == _cell_area(ranked[1]):
+        return None
+    return ranked[0]
+
+
 def validate_asset(asset, taxonomy_version):
     if asset.get("schemaVersion") != 1 or asset.get("crs") != "EPSG:4326":
         raise ValueError("Unsupported geographic asset schema or CRS.")
@@ -157,10 +172,10 @@ def geographic_support(settings, observation, *, root, taxonomy_version):
                  and c["bounds"][1] <= latitude <= c["bounds"][3]]
         status.update({"assetSha256": digest, "source": asset["source"]["name"],
                        "license": asset["source"]["license"], "maxBonus": max_bonus})
-        if len(cells) != 1:
+        cell = _select_cell(cells)
+        if cell is None:
             status["reason"] = "outside_coverage" if not cells else "ambiguous_cell_coverage"
             return {}, status
-        cell = cells[0]
         month = observation_month(observation.get("observedAt"))
         bonuses = {}
         seasonal_used = False
@@ -226,10 +241,10 @@ def allowed_species(settings, observation, *, root, taxonomy_version):
         cells = [c for c in asset["cells"]
                  if c["bounds"][0] <= longitude <= c["bounds"][2]
                  and c["bounds"][1] <= latitude <= c["bounds"][3]]
-        if len(cells) != 1:
+        cell = _select_cell(cells)
+        if cell is None:
             status["reason"] = "outside_coverage" if not cells else "ambiguous_cell_coverage"
             return None, status
-        cell = cells[0]
         month = observation_month(observation.get("observedAt"))
         ids = set()
         for stable_id, record in cell["species"].items():

@@ -732,6 +732,7 @@ async def _worker(app: FastAPI):
                     frame_detections=frame_detections,
                 )
             job["prepared"] = prepared
+            prepared["requestId"] = request_id
             job["local"] = _local_summary(prepared)
             log.info("local_ready requestId=%s top5=%s scene=%s", request_id,
                      json.dumps(job["local"].get("top5"), ensure_ascii=False),
@@ -739,7 +740,7 @@ async def _worker(app: FastAPI):
             job["updatedAt"] = time.time()
             if REVIEW_ENABLED:
                 output = await run_in_threadpool(
-                    bird_cli.review_prepared, prepared, app.state.runtime
+                    bird_cli.review_prepared, prepared
                 )
                 job["result"] = _final_result(
                     output, request_id=request_id,

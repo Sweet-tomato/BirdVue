@@ -55,7 +55,6 @@ _MODEL_LOCK = threading.Lock()
 MODEL_CONCURRENCY = max(1, int(os.environ.get("BIRD_MODEL_CONCURRENCY", "4")))
 _MODEL_SEMAPHORE = threading.BoundedSemaphore(MODEL_CONCURRENCY)
 TOP_K = 5
-HEAD_RERANK_THRESHOLD = 0.5
 DETECTION_INPUT_SIZE = 416
 BIRD_CLASS_ID = 14
 DETECTION_THRESHOLD = 0.05
@@ -704,7 +703,7 @@ def local_quality_score(image, focus_meta, settings=None):
     return max(0, min(100, round(total)))
 
 
-def top_rows(scores, labels, common_names, probability=False):
+def top_rows(scores, labels, common_names):
     order = np.argsort(scores)[::-1][:TOP_K]
     rows = []
     for rank, index in enumerate(order, 1):
@@ -713,8 +712,8 @@ def top_rows(scores, labels, common_names, probability=False):
             "rank": rank,
             "scientificName": scientific_name,
             "commonName": common_names.get(scientific_name, scientific_name),
+            "relativeProbability": round(float(scores[index]), 6),
         }
-        row["relativeProbability" if probability else "similarity"] = round(float(scores[index]), 6)
         rows.append(row)
     return rows
 
@@ -1060,8 +1059,6 @@ def uncertain_report(local_result, reason):
     if reason == "target_not_detected" or focus.get("box") is None:
         if report["name"] == "Unknown":
             report["describe"] = "Target presence could not be verified; no species conclusion was made."
-    elif report["name"] == "Unknown" and route == "non_bird":
-        report["describe"] = "The local router indicated a possible non-bird, but presence was not independently confirmed."
     elif report["name"] == "Unknown":
         report["describe"] = "Image evidence was insufficient to confirm presence or species."
     return report
@@ -1083,7 +1080,6 @@ def local_identified_report(local_result):
         "categories": candidate["scientificName"],
         "name": candidate["commonName"],
         "bird": True,
-        "animal": True,
         "confidence": round(float(empirical_precision or 0.0), 4),
     })
     return report
@@ -1357,6 +1353,11 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         prototype_gallery,
         top_k=int(prototype_config.get("maxCandidates", TOP_K)),
     )
+    if geo_filter_ids is not None:
+        # Gallery candidates obey the same hard regional mask as text retrieval.
+        prototype_rows = [
+            row for row in prototype_rows if row["stableId"] in geo_filter_ids
+        ]
     prototype_status = dict(
         getattr(
             model,
@@ -1619,7 +1620,7 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
                 "enabled": True,
                 "scope": f"closed_set_{len(classes)}_species",
                 "decisionRole": "baseline_only",
-                "top5": top_rows(head_probabilities, classes, common_names, probability=True),
+                "top5": top_rows(head_probabilities, classes, common_names),
                 "warning": "闭集分类头仅保留为对照基线，不参与最终候选重排。",
             }
             if head_probabilities is not None
@@ -1740,18 +1741,46 @@ def assert_same_event_frames(image_path, extra_frames):
             raise ValueError("cross_event_frames: frames from different event directories")
 
 
+def _limit_event_frames(selected, frame_focus, reason):
+    """Cap event frames sent to the VLM at two.
+
+    The best frame carries most decisions; the third frame was the basis in
+    only 3.5% of events. Keep the best frame plus the strongest remaining one
+    and leave the dropped frame's scores in the text context. Intruder
+    pass-through keeps every frame so a thief cannot hide in the dropped one.
+    """
+    if len(selected) <= 2 or reason == "intruder_passthrough":
+        return list(selected)
+    primary = 0 if 0 in selected else selected[0]
+    others = sorted(
+        (index for index in selected if index != primary),
+        key=lambda index: -(
+            float((frame_focus[index] or {}).get("score") or 0.0)
+            if index < len(frame_focus) else 0.0
+        ),
+    )
+    return sorted([primary, *others[:1]])
+
+
 def prepare_local(image_path, runtime, region=None, use_crop=True,
                   extra_frames=(), observation=None, frame_detections=None):
     """Run the local BioCLIP chain only. The returned object is handed to
     review_prepared() later; Doubao review is the only async stage."""
     started = time.perf_counter()
     assert_same_event_frames(image_path, extra_frames)
-    observation_kwargs = {"observation": observation} if observation is not None else {}
-    local_result, original, focus = analyze_local(
-        image_path, runtime, region=region, use_crop=use_crop, extra_frames=extra_frames,
-        frame_detections=frame_detections, **observation_kwargs,
-    )
     config = runtime[1]._pipeline_config
+    frames = [image_path, *[p for p in extra_frames if p is not None]]
+    local_result = build_gate_no_bird_local(
+        image_path, frames, runtime, frame_detections, config.get("frameGate") or {},
+    )
+    if local_result is None:
+        observation_kwargs = {"observation": observation} if observation is not None else {}
+        local_result, original, focus = analyze_local(
+            image_path, runtime, region=region, use_crop=use_crop, extra_frames=extra_frames,
+            frame_detections=frame_detections, **observation_kwargs,
+        )
+    else:
+        original, focus = None, None
     frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
     local_result["frameGate"] = frame_gate
     event_images = None
@@ -1765,7 +1794,11 @@ def prepare_local(image_path, runtime, region=None, use_crop=True,
         paths = [image_path, *[p for p in extra_frames if p is not None]]
         if not 1 <= len(paths) <= 3 or len({str(Path(p).resolve()) for p in paths}) != len(paths):
             raise ValueError("Event VLM input requires 1-3 distinct frame paths")
-        selected = [index for index in frame_gate["indexes"] if index < len(paths)]
+        selected = _limit_event_frames(
+            [index for index in frame_gate["indexes"] if index < len(paths)],
+            (local_result.get("frameFocus") or []),
+            frame_gate.get("reason"),
+        )
         frame_focus = (local_result.get("frameFocus") or [])
         event_images = []
         for index in selected:
@@ -1835,8 +1868,8 @@ def detect_frame_scores(paths, runtime, include_focus=False):
     from PIL import Image, ImageOps
 
     focus_net = runtime[-1]
-    results = []
-    for index, path in enumerate(paths):
+
+    def detect_one(index, path):
         box = None
         score = None
         focus = None
@@ -1864,8 +1897,16 @@ def detect_frame_scores(paths, runtime, include_focus=False):
         if include_focus:
             item["focus"] = focus
             item["focusMeta"] = focus_meta
-        results.append(item)
-    return results
+        return item
+
+    if len(paths) > 1:
+        # 帧间并行 2 路：JPEG 解码/缩放与 ONNX 前向的 I/O 可重叠，
+        # 前向仍由 _MODEL_LOCK 串行，结果与逐帧一致。
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(2, len(paths))) as pool:
+            return list(pool.map(lambda pair: detect_one(*pair), enumerate(paths)))
+    return [detect_one(index, path) for index, path in enumerate(paths)]
 
 
 def frame_gate_decision(local_result, settings):
@@ -1914,6 +1955,12 @@ def frame_gate_decision(local_result, settings):
         )
     else:
         intruder_minimum = float(settings.get("intruderMinimumScore", 0.21))
+        per_category = settings.get("intruderMinimumScores")
+        if (
+            isinstance(per_category, dict)
+            and isinstance(per_category.get(intruder_category), (int, float))
+        ):
+            intruder_minimum = float(per_category[intruder_category])
         intruder_margin = float(settings.get("intruderMargin", 0.08))
     squirrel_hint = bool(
         settings.get("allowSquirrel", True)
@@ -1960,6 +2007,84 @@ def frame_gate_decision(local_result, settings):
     }
 
 
+def build_gate_no_bird_local(image_path, frames, runtime, frame_detections, settings=None):
+    """Construct a minimal local result when every frame is below the gate.
+
+    The per-frame detector scores are already known from the frame-selection
+    stage, so an event with no detected bird does not need BioCLIP, focus
+    crops or the candidate chain: the review stage skips the VLM anyway.
+    Returns ``None`` when the shortcut must not apply (gate disabled, a frame
+    lacks a cached detection, any frame reaches ``minimumFrameScore``, or the
+    scene router hints a feeder thief that must still reach the VLM).
+    """
+    settings = settings or {}
+    if not bool(settings.get("enabled", False)) or not frame_detections:
+        return None
+    minimum = float(settings.get("minimumFrameScore", DETECTION_THRESHOLD))
+    metas = []
+    for path in frames:
+        entry = frame_detections.get(str(Path(path).resolve()))
+        if not entry or entry.get("focusMeta") is None:
+            return None
+        metas.append(entry.get("focusMeta") or {})
+    scores = [float(meta.get("score") or 0.0) for meta in metas]
+    if any(score >= minimum for score in scores):
+        return None
+
+    from PIL import Image, ImageOps
+
+    started = time.perf_counter()
+    with Image.open(image_path) as image:
+        original = ImageOps.exif_transpose(image).convert("RGB")
+    scene_router = _gate_no_bird_scene_router(original, runtime, metas[0])
+    config = runtime[1]._pipeline_config
+    quality_score = local_quality_score(original, metas[0], config.get("localQuality"))
+    result = {
+        "image": str(Path(image_path).resolve()),
+        "qualityScore": quality_score,
+        "sceneRouter": scene_router,
+        "provisionalCandidate": None,
+        "selectedCandidate": None,
+        "candidateDisposition": "detection_gate_no_bird",
+        "birdFocus": {**metas[0], "focusWeight": 0.0},
+        "frameFocus": metas,
+        "globalBioCLIP": {
+            "reviewCandidates": [],
+            "reviewTop5": [],
+            "reviewTop3": [],
+            "rawTop5": [],
+            "regionAdjustedTop5": [],
+        },
+        "risk": {
+            "needsReview": True,
+            "blockingReasons": ["scene_uncertain", "target_not_detected"],
+            "calibration": {},
+        },
+        "latencyMs": round((time.perf_counter() - started) * 1000),
+    }
+    # A thief (squirrel etc.) can sit in a frame where the bird detector never
+    # fired; that event must still run the full chain and reach the VLM.
+    if frame_gate_decision(result, settings).get("reason") == "intruder_passthrough":
+        return None
+    return result
+
+
+def _gate_no_bird_scene_router(original, runtime, focus_meta):
+    """Scene-router pass for the no-bird shortcut.
+
+    The shortcut skips candidates and crops, but the router scores decide
+    whether the event is really empty or holds a feeder thief, and whether the
+    report should be "No Bird" or "Unknown Bird". One image encode only.
+    """
+    torch, model, preprocess = runtime[0], runtime[1], runtime[2]
+    tensor = torch.stack([preprocess(original)]).to(
+        getattr(model, "_inference_device", "cpu")
+    )
+    with _MODEL_SEMAPHORE, torch.inference_mode():
+        feature = torch.nn.functional.normalize(model.encode_image(tensor), dim=-1)
+    return route_scene(feature, focus_meta, model)
+
+
 def _event_frame_crops(event_images, local_result, limit=2):
     """Close-ups from different frames of one event.
 
@@ -1986,14 +2111,12 @@ def _event_frame_crops(event_images, local_result, limit=2):
     return [crop for _, crop in candidates[:limit]]
 
 
-def review_prepared(prepared, runtime):
+def review_prepared(prepared):
     """Run exactly one Doubao forced review on a prepared local result."""
     local_result = prepared["localResult"]
     config = prepared["config"]
     started = prepared["started"]
-    frame_gate = prepared.get("frameGate") or frame_gate_decision(
-        local_result, config.get("frameGate") or {}
-    )
+    frame_gate = prepared["frameGate"]
     if frame_gate.get("enabled") and not frame_gate.get("indexes"):
         report = uncertain_report(local_result, "detection_gate_no_bird")
         doubao_meta = {
@@ -2019,6 +2142,7 @@ def review_prepared(prepared, runtime):
         report, doubao_meta = create_boss_report(
             prepared["original"], prepared["focus"], local_result,
             local_result["qualityScore"], review_trigger="forced", **event_kwargs,
+            request_id=prepared.get("requestId"),
         )
         doubao_meta["status"] = "ok"
         decision_source = (
@@ -2090,12 +2214,19 @@ def finalize_decision(report, doubao_meta, local_result, decision_source):
 def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
              extra_frames=(), observation=None, frame_detections=None):
     started = time.perf_counter()
-    observation_kwargs = {"observation": observation} if observation is not None else {}
-    local_result, original, focus = analyze_local(
-        image_path, runtime, region=region, use_crop=use_crop, extra_frames=extra_frames,
-        frame_detections=frame_detections, **observation_kwargs,
-    )
     config = runtime[1]._pipeline_config
+    frames = [image_path, *[p for p in extra_frames if p is not None]]
+    local_result = build_gate_no_bird_local(
+        image_path, frames, runtime, frame_detections, config.get("frameGate") or {},
+    )
+    if local_result is None:
+        observation_kwargs = {"observation": observation} if observation is not None else {}
+        local_result, original, focus = analyze_local(
+            image_path, runtime, region=region, use_crop=use_crop, extra_frames=extra_frames,
+            frame_detections=frame_detections, **observation_kwargs,
+        )
+    else:
+        original, focus = None, None
     review_mode = review_mode or config["review"]["defaultMode"]
     if review_mode not in {"auto", "on", "off"}:
         raise ValueError("review_mode 必须是 auto、on 或 off。")
@@ -2128,7 +2259,11 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
         paths = [image_path, *[p for p in extra_frames if p is not None]]
         if not 1 <= len(paths) <= 3 or len({str(Path(p).resolve()) for p in paths}) != len(paths):
             raise ValueError("Event VLM input requires 1-3 distinct frame paths")
-        selected = [index for index in frame_gate["indexes"] if index < len(paths)]
+        selected = _limit_event_frames(
+            [index for index in frame_gate["indexes"] if index < len(paths)],
+            (local_result.get("frameFocus") or []),
+            frame_gate.get("reason"),
+        )
         frame_focus = (local_result.get("frameFocus") or [])
         images = []
         for index in selected:

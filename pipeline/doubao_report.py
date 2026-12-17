@@ -1,16 +1,22 @@
 import base64
 import copy
+import hashlib
 import io
 import json
 import math
 import os
 import re
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 from PIL import Image
+
+from expand_reference_quality import genus_of, parse_contrast
 
 from species_identification_cards import build_reference_hints
 from knowledge_graph_runtime import (
@@ -137,7 +143,10 @@ def review_schema(
             "detail": {"type": "string"},
         },
     }
-    review_required = ["decision", "candidateRank", "observedFeatures", "notes", "animalType", "primaryFrameIndex", "birdCount"]
+    review_required = [
+        "decision", "candidateRank", "observedFeatures", "notes", "animalType",
+        "primaryFrameIndex", "birdCount",
+    ]
     review_properties = {
         "decision": {
             "type": "string",
@@ -157,8 +166,8 @@ def review_schema(
         "observedFeatures": {"type": "array", "minItems": 8, "maxItems": 8, "items": feature_schema},
         "notes": {"type": "string"},
         "animalType": {
-            "type": "string",
-            "enum": ["squirrel", "snake", "rat", "raccoon", "opossum", "unknown"],
+            "type": ["string", "null"],
+            "enum": ["squirrel", "snake", "rat", "raccoon", "opossum", None],
         },
         "primaryFrameIndex": {
             "type": ["integer", "null"],
@@ -258,6 +267,218 @@ def responses_endpoint(base_url):
     if value.endswith("/chat/completions"):
         value = value[:-17]
     return value if value.endswith("/responses") else value + "/responses"
+
+
+_EXPLICIT_CACHE_MODES = {"off", "shadow", "live"}
+_CACHE_STATE_LOCK = threading.Lock()
+
+
+def explicit_cache_mode():
+    value = os.environ.get("DOUBAO_EXPLICIT_CACHE", "off").strip().lower()
+    return value if value in _EXPLICIT_CACHE_MODES else "off"
+
+
+def cache_state_path():
+    override = os.environ.get("DOUBAO_CACHE_STATE")
+    if override:
+        return Path(override)
+    return Path(tempfile.gettempdir()) / "bird_service_doubao_explicit_cache.json"
+
+
+def prompt_prefix_hash(model, system_static):
+    """Stable identity of the immutable prompt prefix.
+
+    Only content that is byte-identical across requests belongs here. Any edit
+    to the static system prompt changes the hash, which creates a new server
+    cache entry instead of silently reusing a stale prefix.
+    """
+    material = json.dumps(
+        {"model": str(model), "system": str(system_static)},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _load_cache_state():
+    try:
+        payload = json.loads(cache_state_path().read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_cache_state(state):
+    path = cache_state_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        return
+
+
+def _cache_registration_ttl_seconds():
+    try:
+        return max(0, int(os.environ.get("DOUBAO_CACHE_REGISTRATION_TTL_SECONDS", "604800")))
+    except ValueError:
+        return 604800
+
+
+def apply_explicit_cache(payload, status):
+    """Attach Responses explicit-cache fields for the current prefix.
+
+    ``status`` is the audit dict built by ``explicit_cache_status``. The first
+    request for a prefix sends ``prefix: true``; later requests only keep
+    ``caching.type=enabled``. Registration is persisted only after a successful
+    response, so a failed first request does not suppress the prefix flag.
+
+    The current Doubao Responses endpoint rejects ``caching`` together with
+    ``text.format.type=json_schema``. Skip the known-bad combination instead of
+    paying a guaranteed 400; set ``DOUBAO_EXPLICIT_CACHE_FORCE=1`` to probe it
+    again after the provider adds support.
+    """
+    format_info = (payload.get("text") or {}).get("format") or {}
+    force = os.environ.get("DOUBAO_EXPLICIT_CACHE_FORCE", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if format_info.get("type") == "json_schema" and not force:
+        status["supported"] = False
+        status["reason"] = "json_schema_unsupported"
+        if status["mode"] == "live":
+            status["enabled"] = False
+        return payload
+    if status["mode"] != "live":
+        return payload
+    payload["store"] = True
+    payload["prompt_cache_key"] = status["cacheKey"]
+    payload["caching"] = {"type": "enabled"}
+    if not status["registered"]:
+        payload["caching"]["prefix"] = True
+    return payload
+
+
+def explicit_cache_status(model, system_static):
+    mode = explicit_cache_mode()
+    prefix_hash = prompt_prefix_hash(model, system_static)
+    base_key = os.environ.get("DOUBAO_PROMPT_CACHE_KEY", "bird-review-v1")
+    state_key = f"{model}:{base_key}:{prefix_hash}"
+    status = {
+        "mode": mode,
+        "enabled": mode == "live",
+        "supported": True,
+        "reason": None,
+        "prefixHash": prefix_hash[:16],
+        "cacheKey": f"{base_key}:{prefix_hash[:16]}",
+        "registered": False,
+        "firstRequest": False,
+        "fallback": None,
+        "cachedTokens": 0,
+        "hit": False,
+        "inputTokens": None,
+        "stateKey": state_key,
+    }
+    if mode == "off":
+        return status
+    state = _load_cache_state()
+    registered_at = state.get(state_key)
+    fresh = (
+        isinstance(registered_at, (int, float))
+        and time.time() - float(registered_at) < _cache_registration_ttl_seconds()
+    )
+    status["registered"] = bool(fresh)
+    status["firstRequest"] = not bool(fresh)
+    return status
+
+
+def mark_explicit_cache_registered(status):
+    if status.get("mode") != "live" or not status.get("supported", True):
+        return
+    with _CACHE_STATE_LOCK:
+        now = time.time()
+        max_age = _cache_registration_ttl_seconds() * 2
+        state = {
+            key: value
+            for key, value in _load_cache_state().items()
+            if isinstance(value, (int, float)) and now - float(value) < max_age
+        }
+        state[status["stateKey"]] = now
+        _save_cache_state(state)
+
+
+def cache_usage_summary(usage, status):
+    if not isinstance(usage, dict):
+        return status
+    details = (
+        usage.get("input_tokens_details")
+        or usage.get("prompt_tokens_details")
+        or {}
+    )
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = usage.get("cached_tokens")
+    try:
+        cached_tokens = int(cached or 0)
+    except (TypeError, ValueError):
+        cached_tokens = 0
+    status["cachedTokens"] = cached_tokens
+    status["hit"] = cached_tokens > 0
+    status["inputTokens"] = usage.get("input_tokens") or usage.get("prompt_tokens")
+    return status
+
+
+def post_responses_request(payload, api_key, base_url, timeout, max_attempts, cache_status):
+    """POST the review payload, downgrading explicit cache on a cache error.
+
+    A cache-specific 4xx must not fail the review: strip ``caching`` once and
+    retry, leaving the implicit cache path in control.
+    """
+    attempts = max(1, int(max_attempts))
+    can_retry_without_cache = bool(payload.get("caching"))
+    cache_retry_pending = can_retry_without_cache
+    last_error = None
+    attempt = 0
+    while attempt < attempts or cache_retry_pending:
+        attempt += 1
+        cache_retry_pending = False
+        request = urllib.request.Request(
+            responses_endpoint(base_url),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            body = error.read().decode("utf-8", errors="replace")
+            try:
+                message = json.loads(body).get("error", {}).get("message") or body
+            except json.JSONDecodeError:
+                message = body
+            if (
+                can_retry_without_cache
+                and 400 <= error.code < 500
+                and "cach" in str(message).lower()
+            ):
+                can_retry_without_cache = False
+                cache_retry_pending = True
+                payload.pop("caching", None)
+                cache_status["fallback"] = "explicit_cache_rejected"
+                cache_status["fallbackError"] = str(message)[:240]
+                log.warning("explicit cache rejected (%s); retrying without caching", error.code)
+                continue
+            if not (500 <= error.code < 600) or attempt >= attempts:
+                raise RuntimeError(f"Doubao request failed ({error.code}): {message}") from error
+            last_error = error
+            time.sleep(1)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last_error = error
+            if attempt >= attempts:
+                raise
+            time.sleep(1)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Doubao request failed: no response")
 
 
 def image_data_url(image, max_side, quality):
@@ -806,7 +1027,6 @@ def build_open_set_single_pass_local_result(local_result, settings):
         row["rank"] = rank
 
     single = copy.deepcopy(local_result)
-    single["_openSetEscapeSinglePass"] = True
     single["globalBioCLIP"]["reviewCandidates"] = expanded
     single["globalBioCLIP"]["reviewTop5"] = expanded
     single["globalBioCLIP"]["reviewTop3"] = expanded[:3]
@@ -970,16 +1190,174 @@ def load_structured_fields():
     return _FIELDS_CACHE[0], _FIELDS_CACHE[1]
 
 
-def candidate_trait_section(local_result, candidates):
+_EXPAND_INDEX = None
+
+
+def load_expand_index():
+    global _EXPAND_INDEX
+    if _EXPAND_INDEX is None:
+        path = os.environ.get("DOUBAO_EXPAND_INDEX") or str(
+            Path(__file__).resolve().parent.parent / "rag" / "data" / "expand_index.json"
+        )
+        try:
+            with open(path, encoding="utf-8") as handle:
+                _EXPAND_INDEX = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            _EXPAND_INDEX = {}
+    return _EXPAND_INDEX
+
+
+def expand_reference_section(local_result, candidates, request_id=None):
+    """候选直接对比注释（离线反向索引）。DOUBAO_EXPAND_REFS=off|shadow|live。"""
+    mode = os.environ.get("DOUBAO_EXPAND_REFS", "off").strip().lower()
+    if mode not in ("shadow", "live"):
+        return "", {"status": "disabled"}
+
+    def emit(status):
+        log_path = os.environ.get("DOUBAO_EXPAND_LOG")
+        if not log_path:
+            return
+        try:
+            with open(log_path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(status, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    slots = candidates.get("candidateSlots") or []
+    slot_by_id = {
+        str(row.get("stableId") or ""): row
+        for row in slots
+        if row.get("stableId")
+    }
+    pool_rows = (local_result.get("globalBioCLIP") or {}).get(
+        "openSetCandidatePool"
+    ) or []
+    slot = next((row for row in slots if row.get("rank") == 1), slots[0] if slots else {})
+    selected_pool_rank = None
+    for row in sorted(
+        pool_rows,
+        key=lambda item: item.get("rank") if isinstance(item.get("rank"), int) else 10**6,
+    ):
+        stable_id = str(row.get("stableId") or "")
+        if stable_id in slot_by_id:
+            slot = slot_by_id[stable_id]
+            selected_pool_rank = row.get("rank")
+            break
+    key = str(slot.get("stableId") or "")
+    candidate_name = " ".join(str(slot.get("scientificName") or "").split())
+    candidate_genus = genus_of(candidate_name)
+    base_status = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+        "requestId": request_id or local_result.get("requestId")
+        or local_result.get("request_id"),
+        "mode": mode,
+        "candidateStableId": key,
+        "candidateScientificName": candidate_name,
+        "candidateSlotRank": slot.get("rank"),
+        "candidateBioCLIPRank": None,
+        "species": [],
+        "reasons": [],
+        "chars": 0,
+        "blockHash": None,
+        "dropped": 0,
+        "dropReasons": {},
+    }
+    base_status["candidateBioCLIPRank"] = selected_pool_rank
+    if base_status["candidateBioCLIPRank"] is None:
+        for index, row in enumerate(pool_rows):
+            if str(row.get("stableId") or "") == key:
+                base_status["candidateBioCLIPRank"] = row.get("rank", index + 1)
+                break
+    if not key:
+        base_status["status"] = "no_keys"
+        emit(base_status)
+        return "", base_status
+
+    pool = {
+        str(row.get("scientificName") or "").casefold()
+        for row in slots
+    }
+    rows = []
+    seen = set()
+    dropped = Counter()
+    for row in load_expand_index().get(key) or []:
+        parsed = parse_contrast(row.get("note"))
+        if parsed is None:
+            dropped["malformed"] += 1
+            continue
+        if parsed["target"].casefold() != candidate_name.casefold():
+            dropped["target_mismatch"] += 1
+            continue
+        ref_name = " ".join(str(row.get("scientificName") or "").split())
+        if not ref_name or ref_name.casefold() == candidate_name.casefold():
+            dropped["self_reference"] += 1
+            continue
+        if genus_of(ref_name) != candidate_genus:
+            dropped["off_genus"] += 1
+            continue
+        if ref_name.casefold() in pool:
+            dropped["candidate_slot"] += 1
+            continue
+        note = parsed["note"]
+        if note.casefold() in seen:
+            dropped["duplicate"] += 1
+            continue
+        seen.add(note.casefold())
+        rows.append({
+            "scientificName": ref_name,
+            "reason": row.get("reason") or "direct",
+            "note": note,
+        })
+        if len(rows) >= 2:
+            break
+    base_status["dropped"] = sum(dropped.values())
+    base_status["dropReasons"] = dict(dropped)
+    if not rows:
+        base_status["status"] = "empty"
+        emit(base_status)
+        return "", base_status
+
+    block = (
+        f"Direct contrast notes for candidate {candidate_name} "
+        f"(slot {slot.get('rank')}). Each line compares the named reference form "
+        "with this candidate; reference forms are not candidates and are never "
+        "image evidence. Use only when the feature is directly visible:\n"
+        + "\n".join(f"- {row['scientificName']}: {row['note']}" for row in rows)
+        + "\n"
+    )
+    status = {
+        **base_status,
+        "status": "applied" if mode == "live" else "shadow",
+        "species": [row["scientificName"] for row in rows],
+        "reasons": [row["reason"] for row in rows],
+        "chars": len(block),
+        "blockHash": hashlib.sha256(block.encode("utf-8")).hexdigest()[:16],
+    }
+    if mode == "shadow":
+        status["block"] = block
+        emit(status)
+        return "", status
+    emit(status)
+    return block, status
+
+
+def candidate_trait_payload(local_result, candidates):
+    """Build per-slot morphology hints keyed by stableId.
+
+    Hints are attached to the candidate slot they describe, so the model reads
+    one object per candidate instead of matching a separate "candidate slot N"
+    list against the shortlist. Field order is fixed by ``_FIELD_ORDER``; slot
+    order stays exactly the shortlist order supplied by the caller.
+    """
     traits = local_result.get("candidateTraits") or []
     if not isinstance(traits, list):
-        return "", {"status": "invalid", "count": 0}
+        return {}, {"status": "invalid", "count": 0}
     slots = candidates["candidateSlots"]
     by_id = {row["stableId"]: row for row in slots}
     by_name = {str(row.get("scientificName")).casefold(): row for row in slots}
     pool_names = [row.get("scientificName") for row in slots]
     structured_by_id, structured_status = load_structured_fields()
-    lines = []
+    payload_by_id = {}
     seen = set()
     clauses_kept = clauses_dropped = slots_omitted = structured_slots = 0
     for item in traits:
@@ -991,15 +1369,14 @@ def candidate_trait_section(local_result, candidates):
             continue
         seen.add(slot["stableId"])
         entry = structured_by_id.get(str(slot["stableId"]))
-        field_parts = []
-        if entry:
-            fields = entry.get("fields") or {}
-            field_parts = [f"{key}: {fields[key]}" for key in _FIELD_ORDER if fields.get(key)]
-        if len(field_parts) >= 2:
-            lines.append(
-                f"- candidate slot {slot['rank']} ({slot.get('scientificName')}): "
-                + "; ".join(field_parts)
-            )
+        fields = (entry or {}).get("fields") or {}
+        ordered_fields = {
+            key: fields[key] for key in _FIELD_ORDER if fields.get(key)
+        }
+        if len(ordered_fields) >= 2:
+            payload_by_id[slot["stableId"]] = {
+                "morphologyFields": ordered_fields,
+            }
             structured_slots += 1
             continue
         text = str(item.get("traitText") or "").strip()
@@ -1009,28 +1386,26 @@ def candidate_trait_section(local_result, candidates):
         text, kept, dropped = filter_trait_text(text, pool_names)
         clauses_kept += kept
         clauses_dropped += dropped
-        if not text:
+        groups = split_trait_clauses(text)
+        if not groups:
             slots_omitted += 1
             continue
-        lines.append(f"- candidate slot {slot['rank']}: {text}")
-    status = {"status": "applied" if lines else "empty", "count": len(lines),
-              "structuredSlots": structured_slots,
-              "clausesKept": clauses_kept, "clausesDroppedOffPool": clauses_dropped,
-              "slotsOmittedOffPool": slots_omitted}
-    if not lines:
-        return "", status
-    if structured_slots:
-        header = (
-            "Curated per-species morphology fields (guidance only; never image "
-            "evidence; compare the same field across candidate slots to decide "
-            "which visible contrast to inspect, and treat any feature not visible "
-            "in the image as unknown):\n"
-        )
-    else:
-        header = ("Relative-difference notes derived from the text tower (guidance only; "
-                  "never image evidence; use them only to decide which visible contrast to "
-                  "inspect, and treat any feature not visible in the image as unknown):\n")
-    return header + "\n".join(lines) + "\n", status
+        payload_by_id[slot["stableId"]] = {
+            "contrastClauses": [
+                "; ".join(clause.rstrip(";").strip() for clause in group)
+                for group in groups
+            ],
+        }
+    status = {
+        "status": "applied" if payload_by_id else "empty",
+        "count": len(payload_by_id),
+        "structuredSlots": structured_slots,
+        "clausesKept": clauses_kept,
+        "clausesDroppedOffPool": clauses_dropped,
+        "slotsOmittedOffPool": slots_omitted,
+        "fieldOrder": list(_FIELD_ORDER),
+    }
+    return payload_by_id, status
 
 
 def reference_hint_section(local_result, candidates, prompt_mode):
@@ -1258,6 +1633,37 @@ def _visual_candidate_support(local_result, stable_id, minimum_votes=2):
     }
 
 
+DOMESTIC_MORPH_TERMS = (
+    "domestic", "domesticated", "white morph", "all-white", "all white",
+    "white plumage", "white bird", "albino", "leucistic", "white finch",
+    "white lovebird", "white budgerigar",
+)
+
+
+def domestic_morph_exception(report, review, *, support_count, color_support_count,
+                             conflict_count, head_visible, quality_score, decision,
+                             enabled=True):
+    """Allow a matching candidate for white/domestic morphs lacking specific traits."""
+    if not enabled or decision != "candidate":
+        return False
+    if not head_visible or quality_score < 50 or conflict_count > 0:
+        return False
+    if support_count < 2 or color_support_count < 1:
+        return False
+    try:
+        confidence = float(report.get("confidence") or 0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if confidence < 0.6:
+        return False
+    text_blob = " ".join(
+        str(value or "") for value in (
+            report.get("describe"), review.get("notes"), report.get("healthDescription"),
+        )
+    ).casefold()
+    return any(term in text_blob for term in DOMESTIC_MORPH_TERMS)
+
+
 def enforce_candidate_decision(
     report,
     review,
@@ -1285,6 +1691,17 @@ def enforce_candidate_decision(
             or any(not isinstance(item, dict) for item in features)
             or actual_features != expected_features):
         raise ValueError("Doubao did not evaluate all eight required visible features.")
+
+    # 头部三项决定能否给到物种：全不可见时最高只到属；部分不可见时禁止低分物种结论。
+    head_feature_names = ("bill", "eye_ring", "face_head_pattern")
+    status_by_feature = {item["feature"]: item.get("status") for item in features}
+    head_visible = any(
+        status_by_feature.get(name) != "unobservable" for name in head_feature_names
+    )
+    head_complete = all(
+        status_by_feature.get(name) not in {None, "unobservable"}
+        for name in head_feature_names
+    )
 
     decision = review.get("decision")
     rank = review.get("candidateRank")
@@ -1327,8 +1744,14 @@ def enforce_candidate_decision(
         )
         for item in features
     )
+    color_support_count = sum(
+        item.get("feature") == "body_color"
+        and item.get("status") == "supports"
+        for item in features
+    )
     diagnostic_support_count = sum(
         item.get("status") == "supports"
+        and item.get("feature") != "body_color"
         and item.get("diagnosticity") == "species_specific"
         and isinstance(item.get("distinguishesFromCandidateRanks"), list)
         and any(
@@ -1342,6 +1765,18 @@ def enforce_candidate_decision(
     )
     conflict_count = sum(item.get("status") == "conflicts" for item in features)
     minimum_diagnostic_supports = int(minimum_supporting_features)
+    review_settings = ((local_result or {}).get("pipelineConfig") or {}).get("review") or {}
+    domestic_enabled = bool(review_settings.get("relaxDomesticMorph", True))
+    domestic_exception = domestic_morph_exception(
+        report, review,
+        support_count=support_count,
+        color_support_count=color_support_count,
+        conflict_count=conflict_count,
+        head_visible=head_visible,
+        quality_score=int(report.get("qualityScore") or 0),
+        decision=decision,
+        enabled=domestic_enabled,
+    )
     visual_support = _visual_candidate_support(
         local_result,
         candidate["stableId"] if candidate and decision == "candidate" else None,
@@ -1357,26 +1792,40 @@ def enforce_candidate_decision(
         "supportCount": support_count,
         "distinguishingSupportCount": distinguishing_support_count,
         "diagnosticSupportCount": diagnostic_support_count,
+        "colorSupportCount": color_support_count,
+        "headVisible": head_visible,
+        "headComplete": head_complete,
         "conflictCount": conflict_count,
         "minimumDiagnosticSupports": minimum_diagnostic_supports,
         "visualConsensusException": {
             **visual_support,
             "applied": consensus_exception_applied,
         },
+        "domesticMorphException": {
+            "applied": domestic_exception,
+            "enabled": domestic_enabled,
+        },
     }
     evidence_policy = review_evidence_policy(force_candidate, candidates)
     strict_pair_fields = evidence_policy["top1Top2StructuredFields"]
     relaxed_evidence = evidence_policy["relaxed"]
     vlm_quality_score = int(report.get("qualityScore") or 0)
-    if decision == "candidate" and (
-        (not force_candidate and (
-            vlm_quality_score < 50
-            or (
-                diagnostic_support_count < minimum_diagnostic_supports
-                and not consensus_exception_applied
+    species_gate_failed = decision == "candidate" and (
+        # 头部不可见、低质量、颜色单证据都不能支撑物种结论。
+        not head_visible
+        or vlm_quality_score < 50
+        or (vlm_quality_score < 60 and not head_complete and not domestic_exception)
+        or (diagnostic_support_count == 0 and not domestic_exception)
+        or (
+            not force_candidate
+            and (
+                (
+                    diagnostic_support_count < minimum_diagnostic_supports
+                    and not consensus_exception_applied
+                )
+                or conflict_count > support_count
             )
-            or conflict_count > support_count
-        ))
+        )
         or (
             force_candidate
             and local_result
@@ -1385,15 +1834,20 @@ def enforce_candidate_decision(
                 (strict_pair_fields
                  and sum(item.get("status") == "unobservable" for item in features) >= 5)
                 or conflict_count > support_count
-                or (strict_pair_fields and diagnostic_support_count == 0)
+                or (strict_pair_fields and diagnostic_support_count == 0
+                    and not domestic_exception)
                 or (relaxed_evidence and support_count == 0)
             )
         )
-    ):
+    )
+    if species_gate_failed:
+        # 证据不足时不降级到属级，直接拒选，避免输出仅属级的数据。
         decision = "reject_all"
         review["decision"] = decision
         review["candidateRank"] = None
-        review["notes"] = (review.get("notes") or "") + " Program validation rejected insufficient species evidence."
+        review["notes"] = (review.get("notes") or "") + (
+            " Program validation rejected insufficient species evidence."
+        )
     elif decision in {"genus", "family"} and (
         vlm_quality_score < 50
         or distinguishing_support_count < max(2, int(minimum_supporting_features) - 1)
@@ -1435,9 +1889,23 @@ def enforce_candidate_decision(
     elif decision == "no_bird":
         review["selectedStableId"] = None
         report["canIdentify"] = False
-        report["name"] = "No Bird"
-        report["categories"] = "Non-bird"
         report["alias"] = ""
+        thief_type = animal_type if animal_type in animal_flags else next(
+            (name for name, field in animal_flags.items() if report.get(field) is True),
+            None,
+        )
+        if thief_type:
+            # Screen/toy depictions still count as thief events for the product.
+            review["decision"] = "thief"
+            review["animalType"] = thief_type
+            report["name"] = "thief"
+            report["categories"] = "thief"
+            report["bird"] = False
+            report["animal"] = False
+            report[animal_flags[thief_type]] = True
+        else:
+            report["name"] = "No Bird"
+            report["categories"] = "Non-bird"
     elif decision == "reject_all":
         review["selectedStableId"] = None
         report["canIdentify"] = False
@@ -1452,7 +1920,7 @@ def enforce_candidate_decision(
         report["alias"] = ""
         report["bird"] = False
         report["animal"] = False
-        review["animalType"] = animal_type if animal_type in animal_flags else "unknown"
+        review["animalType"] = animal_type if animal_type in animal_flags else None
         if animal_type in animal_flags:
             report[animal_flags[animal_type]] = True
     else:
@@ -1590,11 +2058,6 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         minimum_features = max(
             minimum_features, int(settings.get("proposalGeoBypassMinEvidence", 3))
         )
-    cap = float(
-        settings.get("proposalOverrideConfidenceCap", 0.4)
-        if overriding_candidate
-        else settings.get("proposalConfidenceCap", 0.5)
-    )
     existing_names = {
         " ".join(str(row.get("scientificName") or "").split()).casefold()
         for row in candidate_slots
@@ -1679,9 +2142,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         report["categories"] = scientific_name
         report["name"] = common_name
         report["alias"] = ""
-        report["confidence"] = round(
-            min(cap, max(0.3, float(proposal_confidence))), 4
-        )
+        report["confidence"] = round(float(proposal_confidence), 4)
         review["originalDecision"] = review.get("originalDecision") or review.get("decision")
         review["decision"] = "candidate"
         review["selectedStableId"] = entry.get("stableId")
@@ -1742,7 +2203,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
     return status
 
 
-def create_boss_report(original_image, focus_image, local_result, quality_score, review_trigger=None, event_images=None, event_focus_crops=None, *, pass_context=None):
+def create_boss_report(original_image, focus_image, local_result, quality_score, review_trigger=None, event_images=None, event_focus_crops=None, *, pass_context=None, request_id=None):
     if event_images is not None:
         event_images = tuple(event_images)
         if not 1 <= len(event_images) <= 3 or any(not isinstance(image, Image.Image) for image in event_images):
@@ -1750,7 +2211,6 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
     api_key, base_url, model = load_config()
     # 显式 pass 上下文（优先），兼容旧私有键；新代码请只传 pass_context。
     is_second_pass = pass_context == "second_pass" or bool(local_result.get("_openSetEscapeSecondPass"))
-    is_single_pass = pass_context == "single_pass" or bool(local_result.get("_openSetEscapeSinglePass"))
     if review_trigger is None:
         review_trigger = "risk" if local_result.get("risk", {}).get("needsReview") else "unspecified"
     mode = choose_prompt_mode(local_result, review_trigger)
@@ -1779,7 +2239,6 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
     if (
         escape_settings["enabled"]
         and escape_settings["confirmationMode"] == "single_pass_shortlist"
-        and not is_single_pass
         and not is_second_pass
     ):
         local_result, single_pass_status = build_open_set_single_pass_local_result(
@@ -1829,10 +2288,14 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
         scene_route = local_result.get("sceneRouter", {})
         comparison_rule = (
             "First make an independent bird-presence judgment from the images. "
-            "The local BioCLIP candidate list may be wrong and must not influence this judgment. "
-            "Report no bird only if no bird is visible in any supplied image, even if BioCLIP supplied bird candidates. "
+            "The supplied candidate list may be wrong and must not influence this judgment. "
+            "Report no bird only if no bird is visible in any supplied image, even if bird candidates were supplied. "
             "The presence of a non-bird animal or person does not rule out a coexisting bird; still set person when a person is visible. "
             "When only a squirrel, snake, rat or similar thief is visible, use decision \"thief\", set animalType to the matching category, and set name/categories \"thief\". "
+            "`animal` is reserved for animals other than birds and the five raider categories "
+            "(squirrel, raccoon, rattus, snake, opossum each have their own flag): set it true when "
+            "such an animal (for example cat, dog, livestock) is visible. Flags are independent and "
+            "may coexist; a bird with a cat visible sets both bird=true and animal=true. "
             "Only after independently confirming that a bird is visible may you inspect the supplied bird candidates. "
         )
     elif mode == "evidence_full":
@@ -1842,6 +2305,7 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
         )
     else:
         comparison_rule = "First form an independent broad-family judgment, then verify the leading candidates against directly visible morphology. "
+    trait_payload, trait_status = candidate_trait_payload(local_result, candidates)
     prompt_candidates = {
         "candidateSlots": [
             {
@@ -1850,6 +2314,7 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
                 "commonName": row["commonName"],
                 "family": row.get("family", ""),
                 "genus": row.get("genus", ""),
+                **trait_payload.get(row["stableId"], {}),
             }
             for row in candidates["candidateSlots"]
         ],
@@ -1857,7 +2322,14 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
         "ordering": candidates["ordering"],
         "scoresProvided": candidates["scoresProvided"],
     }
-    candidate_section = "Allowed local candidates (potentially wrong; never accept without visual support):\n" + json.dumps(prompt_candidates, ensure_ascii=False) + "\n"
+    candidate_section = (
+        "Allowed candidate slots (potentially wrong; never accept without visual support):\n"
+        + json.dumps(prompt_candidates, ensure_ascii=False)
+        + "\nMorphology hints are attached to the slot they describe. morphologyFields are "
+        "curated species fields; contrastClauses are relative-difference clauses. Both are "
+        "guidance only, never image evidence. A missing field or clause means unknown, not "
+        "absent. Use them only to decide which visible contrast to inspect.\n"
+    )
     reference_section, card_status = reference_hint_section(
         local_result, candidates, mode
     )
@@ -1866,7 +2338,9 @@ def create_boss_report(original_image, focus_image, local_result, quality_score,
         candidates,
         allow_open_set_proposals=allow_open_set_proposals,
     )
-    trait_section, trait_status = candidate_trait_section(local_result, candidates)
+    expand_section, expand_status = expand_reference_section(
+        local_result, candidates, request_id=request_id
+    )
     if allow_open_set_proposals:
         shortlist_rule = (
             "You must not answer with an unlisted species; unlisted species names are allowed only "
@@ -1904,9 +2378,10 @@ Challenge rule: a final answer is still restricted to the supplied candidate slo
 看不到鸟头（背对镜头、头部完全遮挡、只有躯干或局部身体）为 0-49；
 能看到鸟头但喙、眼周、冠羽或面部被遮挡或模糊，不足以物种级鉴定为 50-79；
 鸟头、喙、眼周清晰可见且足以做物种级鉴定为 80-100。
-决策策略：鸟清晰可见时，选择可见形态与图像最一致的已提供候选。不得仅因部分特征不可观察、属共有特征或其它槽位存在冲突就返回拒选；只有当没有任何已提供候选与清晰可见的鸟一致时（例如某项可见诊断特征主动否定了所有槽位）才拒选。即使少数特征模糊或被遮挡，最佳可见匹配仍是有效决策。
-已提供的 BioCLIP 候选只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。本次输出限制与证据门槛见后续参数块。若判断只能到属或科，则返回所选候选列出的层级。所有候选都冲突或证据不足时应拒选；看不到鸟时应报告无鸟。结果只允许四类：识别到物种时 decision 用 candidate/genus/family，name 用候选常用名；看到鸟的羽毛、喙、翅或鸟腿时，只要存在与可见形态不冲突的候选，就必须选择最匹配候选并给真实置信度；只有可见特征主动否定所有候选，或鸟的存在本身不确定时，才用 reject_all + "Unknown Bird"；没有鸟也没有非鸟动物时，decision 用 no_bird，name 填 "No Bird"；只有非鸟动物（松鼠、蛇、老鼠、浣熊、负鼠）且没有鸟时，decision 用 thief，animalType 填 squirrel/snake/rat/raccoon/opossum，name 和 categories 填 "thief"，不得用 reject_all 代替 thief。若鸟与非鸟动物同时出现，以鸟为准。name 只允许候选常用名、"Unknown Bird"、"No Bird"、"thief" 四种。review.primaryFrameIndex 填你主要依据的事件帧序号（1 起；只有一张图时填 1）。review.birdCount 填本事件画面里鸟的实际只数：同一只鸟出现在多帧只算 1，不要把检测框当鸟数；没有鸟填 0。animal 只表示除鸟和偷吃贼以外的其它小动物；纯鸟结果 animal=false。同框规则：鸟与松鼠/蛇/鼠/浣熊/负鼠同框时，主结果仍为鸟，但把对应布尔置 true；鸟与猫/狗等其它小动物同框时把 animal 置 true；不得因同框动物改判 thief。
-严格评估以下八项特征：喙、眼圈、冠羽、面部/头部图纹、翼斑、尾形、体色、眼周裸皮与虹膜颜色。体色评估整体色调及上体与下体的对比；眼周裸皮评估眼周或眼后裸皮与虹膜颜色，其与羽状眼圈不同。每项都要给出状态判断、诊断性判断，以及它真正能区分的其它候选槽位。面罩、眉纹、颊斑、顶纹或边界清晰的头部色块等可见面部/头部图纹应与冠羽分开。多数鸟共有的宽泛特征不算物种证据；不得按科级刻板印象推断喙形、冠羽、面部图纹或羽色。一般性的粗喙或深色喙、平滑头部或无冠羽、宽泛的棕/红褐翼色，除非已知确切的可见形状或图案能排除某个具名竞争候选，否则不算物种特异。体色偏深/偏浅，或虹膜与裸皮偏浅/偏深，仅在对比候选已知恰好在该维度不同时才属物种特异；不知道确切对比时按共有特征处理。下文相对差异说明给出了已提供候选对的确切对比维度：明确列出的维度视为已知，须目视评估，不得按共有特征处理。不可观察的特征不得声称具有物种诊断性，也不得声称能区分任何候选。绝不虚构隐藏特征或图像不支持的对比。
+决策策略：鸟头清晰可见且足以定种时，选择可见形态与图像最一致的已提供候选。不得仅因部分特征不可观察、属共有特征或其它槽位存在冲突就返回拒选；只有当没有任何已提供候选与清晰可见的鸟一致时（例如某项可见诊断特征主动否定了所有槽位）才拒选。即使少数特征模糊或被遮挡，最佳可见匹配仍是有效决策。
+注意：画面中的鸟可能是野生鸟，也可能是家养或笼养的鸟（含家养色型，例如通体白色的白色型），两者都按可见形态判断。name 只能是已提供候选的常用名，候选名均为 avilist 名称，不得改成候选之外的名字。
+已提供的候选槽位只是本次决策的封闭短名单，不是事实。其编号是稳定哈希生成的普通槽位号，不是置信度排名；检索分数与本地分类器投票已被刻意隐藏。绝不偏向较小槽位号。本次输出限制与证据门槛见后续参数块。若只能判断到属或科而不能确定物种，说明证据不足，用 reject_all + "Unknown Bird"，不要返回属级或科级结果。看不到鸟时应报告无鸟。decision 只允许四种：鸟头清晰可见且足以定种、并存在与可见形态不冲突的候选时用 candidate，name 用该候选的常用名并给真实置信度；只有可见特征主动否定所有候选、鸟头不可见（背对镜头、头部完全遮挡、只有躯干或局部）、或鸟的存在本身不确定时，才用 reject_all + "Unknown Bird"；没有鸟也没有非鸟动物时，decision 用 no_bird，name 填 "No Bird"；只有非鸟动物（松鼠、蛇、老鼠、浣熊、负鼠）且没有鸟时，decision 用 thief，animalType 填 squirrel/snake/rat/raccoon/opossum，name 和 categories 填 "thief"，不得用 reject_all 代替 thief。若鸟与非鸟动物同时出现，以鸟为准。name 只允许候选常用名、"Unknown Bird"、"No Bird"、"thief" 四种。白色/白化家养变种（文鸟、牡丹鹦鹉、虎皮鹦鹉、玄凤等）可能缺少物种特异诊断特征；只要头可见、质量≥50、无冲突且有颜色/形态支持，就应选择最匹配候选并给真实置信度，不要仅因缺少物种特异特征拒选；无法匹配时可走 open-set 提案。review.animalType 仅在 decision 为 thief 时填五类之一，不得填 unknown；其余决策一律填 null。review.primaryFrameIndex 填你主要依据的事件帧序号（1 起；只有一张图时填 1）。review.birdCount 填本事件画面里鸟的实际只数：同一只鸟出现在多帧只算 1，不要把检测框当鸟数；没有鸟填 0。animal 只表示除鸟和偷吃贼以外的其它小动物；纯鸟结果 animal=false。同框规则：鸟与松鼠/蛇/鼠/浣熊/负鼠同框时，主结果仍为鸟，但把对应布尔置 true；鸟与猫/狗等其它小动物同框时把 animal 置 true；不得因同框动物改判 thief。
+严格评估以下八项特征：喙、眼圈、冠羽、面部/头部图纹、翼斑、尾形、体色、眼周裸皮与虹膜颜色。体色评估整体色调及上体与下体的对比；眼周裸皮评估眼周或眼后裸皮与虹膜颜色，其与羽状眼圈不同。每项都要给出状态判断、诊断性判断，以及它真正能区分的其它候选槽位。面罩、眉纹、颊斑、顶纹或边界清晰的头部色块等可见面部/头部图纹应与冠羽分开。多数鸟共有的宽泛特征不算物种证据；不得按科级刻板印象推断喙形、冠羽、面部图纹或羽色。一般性的粗喙或深色喙、平滑头部或无冠羽、宽泛的棕/红褐翼色，除非已知确切的可见形状或图案能排除某个具名竞争候选，否则不算物种特异。体色偏深/偏浅，或虹膜与裸皮偏浅/偏深，仅在对比候选已知恰好在该维度不同时才属物种特异；不知道确切对比时按共有特征处理。候选槽位内 morphologyFields 或 contrastClauses 给出的确切对比维度视为已知，须目视评估，不得按共有特征处理。不可观察的特征不得声称具有物种诊断性，也不得声称能区分任何候选。绝不虚构隐藏特征或图像不支持的对比。
 name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名。除非直接可见，不得推断性别、年龄、羽色、健康问题、行为或标签。证据缺失时如实留空，不要编造；但字段不能省略，无法判断时用 Unknown/8000/空数组。
 无可靠别名或亚科时不要编造。
 健康评估仅为目视筛查，按语义标注外观健康、外观病态、外观受伤或外观应激；healthStatus 数字映射：8000=外观健康、8001=外观病态、8002=外观受伤、8003=外观应激；healthStatus 必须与 healthDescription、healthIssues 一致，正常描述用 8000，异常描述用对应状态码。出现健康问题时标明受影响部位：羽毛、眼、喙、腿/脚、呼吸或行为。
@@ -1932,7 +2407,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
          if force_candidate else
          "若你给出的 qualityScore 低于 50，canIdentify 必须为 false。"),
         candidate_section,
-        trait_section,
+        expand_section,
         challenge_section,
         reference_section,
         graph_section,
@@ -1971,19 +2446,26 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
                 )
 
     if allow_confident_proposal:
+        proposal_evidence_target = max(
+            int(escape_settings.get("proposalMinimumVisibleFeatures", 2)),
+            int(escape_settings.get("proposalVagrantMinEvidence", 3)),
+            int(escape_settings.get("proposalOverrideMinEvidence", 3))
+            if escape_settings.get("proposalOverrideCandidate")
+            else 0,
+        )
         dynamic_parts.append(
-            "\n开放提案：如果所有已提供候选都与可见形态明显不符，而图像证据明确指向候选池以外的物种，"
-            f"且你能给出至少 {int(escape_settings.get('proposalMinimumVisibleFeatures', 2))} 项直接可见的形态证据、"
-            "并指出被它否定的候选槽位号，可以在 outsideCandidates 中填写该物种："
-            "scientificName 用双名法拉丁学名（eBird/AviList 规范名），commonName 用 eBird 英文常用名，"
-            "observedFeatureEvidence 列出可见证据，contradictedCandidateRanks 列出被否定的候选槽位号，"
-            f"confidence 给出你对这个提案物种的真实信心（0-1）；低于 {float(escape_settings.get('proposalMinimumConfidence', 0.6)):.2f} 的提案不会被采纳。"
-            "如果提案物种属于本地候选池，它还必须排在本地 BioCLIP 前 "
-            f"{int(escape_settings.get('proposalMaximumBioCLIPRank', 10))} 名；"
-            "如果提案物种是本地池以外的迷鸟/外地鸟，则不走排名门槛，但同样需要高置信度和至少 "
-            f"{int(escape_settings.get('proposalVagrantMinEvidence', 3))} 条可见证据。"
-            "即使首轮已选出一个候选，只要该候选与可见形态仍明显不符、而池外物种更吻合，也可以这样提案，"
-            "并把该候选的槽位号一并写进 contradictedCandidateRanks。"
+            "\n开放提案：只有当所有已提供候选都与可见形态明显不符，且可见证据明确指向"
+            "已提供候选短名单以外的物种时，才填写 outsideCandidates。"
+            "你看不到本地候选池、本地检索排名或程序代码；不要尝试读取、猜测或输出这些信息。"
+            "你只需填写：scientificName 用双名法拉丁学名（eBird/AviList 规范名），"
+            "commonName 用 eBird 英文常用名，observedFeatureEvidence 列出直接可见的形态证据，"
+            "contradictedCandidateRanks 列出被它否定的已提供候选槽位号，"
+            f"confidence 给出你对这个提案物种的真实信心（0-1），并尽量给出至少 {proposal_evidence_target} 条可见证据。"
+            f"低于 {float(escape_settings.get('proposalMinimumConfidence', 0.6)):.2f} 的置信度不会被采纳。"
+            "程序会自行核验该物种、证据数量和本地召回覆盖，并可能拒绝提案；"
+            "核验结果不影响你按可见形态对已提供候选作出的判断。"
+            "即使首轮已选出一个候选，只要该候选与可见形态仍明显不符、而短名单外物种更吻合，"
+            "也可以这样提案，并把该候选的槽位号一并写进 contradictedCandidateRanks。"
             "没有把握时不要填写，不得编造物种。"
         )
         geo_filter_context = (local_result.get("geographicPrior") or {}).get("filter") or {}
@@ -1997,12 +2479,12 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
             except (TypeError, ValueError):
                 coordinate_text = "unknown"
             dynamic_parts.append(
-                f"\n地理约束说明：设备坐标为 {coordinate_text}，候选槽位已按所在 3° 网格"
+                f"\n地理约束说明：设备坐标为 {coordinate_text}，候选槽位已由程序按所在 3° 网格"
                 f"（{geo_filter_context.get('cellId')}）的本地鸟类池"
-                f"（{geo_filter_context.get('poolSpecies')} 种）过滤。"
-                "如果图像清晰显示本地不可能出现的物种，"
-                "你可以在 outsideCandidates 中给出该物种，并在 notes 说明为何排除本地候选；"
-                "如果只是在本地鸟种之间取舍，不要提案。"
+                f"（{geo_filter_context.get('poolSpecies')} 种）过滤；该过滤你看不到，也不需要判断。"
+                "如果可见证据明确指向短名单以外的物种（例如笼养或室内宠物鸟、明显不符合全部候选的羽色组合），"
+                "你可以在 outsideCandidates 中给出该物种，并在 notes 说明排除已提供候选的原因；"
+                "如果最佳可见匹配仍在已提供候选槽位内，不要提案。"
             )
 
     if mode == "scene_only":
@@ -2101,7 +2583,6 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         "system_static": len(system_static),
         "system_dynamic": len(system_dynamic),
         "candidate": len(candidate_section),
-        "trait": len(trait_section),
         "reference": len(reference_section),
         "graph": len(graph_section),
         "challenge": len(challenge_section),
@@ -2129,6 +2610,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         ],
         "reasoning": {"effort": os.environ.get("DOUBAO_REASONING_EFFORT", "minimal")},
         "max_output_tokens": int(os.environ.get("DOUBAO_MAX_OUTPUT_TOKENS", "1400")),
+        "prompt_cache_key": os.environ.get("DOUBAO_PROMPT_CACHE_KEY", "bird-review-v1"),
         "text": {
             "format": {
                 "type": "json_schema",
@@ -2155,12 +2637,8 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
     temperature = os.environ.get("DOUBAO_TEMPERATURE", "0")
     if temperature not in (None, ""):
         payload["temperature"] = float(temperature)
-    request = urllib.request.Request(
-        responses_endpoint(base_url),
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key},
-        method="POST",
-    )
+    cache_status = explicit_cache_status(model, system_static)
+    apply_explicit_cache(payload, cache_status)
     timeout = float(
         (local_result.get("pipelineConfig") or {}).get("reviewTimeoutSeconds")
         or os.environ.get("DOUBAO_TIMEOUT_SECONDS")
@@ -2168,27 +2646,12 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
     )
     max_attempts = max(1, int(os.environ.get("DOUBAO_MAX_ATTEMPTS", "2")))
     started = time.perf_counter()
-    response_payload = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                response_payload = json.loads(response.read().decode("utf-8"))
-            break
-        except urllib.error.HTTPError as error:
-            body = error.read().decode("utf-8", errors="replace")
-            try:
-                message = json.loads(body).get("error", {}).get("message") or body
-            except json.JSONDecodeError:
-                message = body
-            if not (500 <= error.code < 600) or attempt == max_attempts:
-                raise RuntimeError(f"Doubao request failed ({error.code}): {message}") from error
-            time.sleep(1)
-        except (urllib.error.URLError, TimeoutError, OSError):
-            if attempt == max_attempts:
-                raise
-            time.sleep(1)
-    if response_payload is None:
-        raise RuntimeError("Doubao request failed: no response")
+    response_payload = post_responses_request(
+        payload, api_key, base_url, timeout, max_attempts, cache_status
+    )
+    cache_usage_summary(response_payload.get("usage"), cache_status)
+    if cache_status["mode"] == "live" and not cache_status["fallback"]:
+        mark_explicit_cache_registered(cache_status)
 
     parsed = json.loads(response_text(response_payload))
     if not isinstance(parsed, dict) or "report" not in parsed or "review" not in parsed:
@@ -2222,11 +2685,20 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         "eventImageCount": len(event_images) if event_images is not None else 0,
         "latencyMs": round((time.perf_counter() - started) * 1000),
         "usage": response_payload.get("usage"),
+        "explicitCache": {
+            key: cache_status.get(key)
+            for key in (
+                "mode", "enabled", "supported", "reason", "prefixHash",
+                "cacheKey", "registered", "firstRequest", "fallback",
+                "fallbackError", "cachedTokens", "hit", "inputTokens",
+            )
+        },
         "id": response_payload.get("id"),
         "review": review,
         "identificationCards": card_status,
         "knowledgeGraph": graph_status,
         "candidateTraits": trait_status,
+        "expandRefs": expand_status,
         "geoStatus": "valid_sourced_wgs84" if has_location else "unknown_no_valid_sourced_wgs84",
     }
     if allow_confident_proposal:
