@@ -315,7 +315,8 @@ class OpenSetSinglePassTest(unittest.TestCase):
         self.assertEqual(len(slots), 5)
         self.assertIn("mystery", {row["stableId"] for row in slots})
         self.assertEqual([row["rank"] for row in slots], [1, 2, 3, 4, 5])
-        self.assertTrue(second["_openSetEscapeSinglePass"])
+        self.assertEqual(status["confirmationMode"], "single_pass_shortlist")
+        self.assertTrue(status["eligible"])
 
     def test_empty_pool_keeps_shortlist_unchanged(self):
         second, status = doubao_report.build_open_set_single_pass_local_result(

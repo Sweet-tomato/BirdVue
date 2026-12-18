@@ -7,7 +7,7 @@ export BIRD_AUDIO_CONCURRENCY="${BIRD_AUDIO_CONCURRENCY:-2}"
 export BIRD_MAX_AUDIO_BYTES="${BIRD_MAX_AUDIO_BYTES:-20971520}"
 export PYTHONPATH="$PWD/pipeline:${PYTHONPATH:-}"
 
-for env_file in config/service.env config/doubao.env; do
+for env_file in "${XDG_CONFIG_HOME:-$HOME/.config}/bird-service/service.env" config/service.env config/doubao.env; do
   if [ -f "$env_file" ]; then
     set -a
     # shellcheck disable=SC1090

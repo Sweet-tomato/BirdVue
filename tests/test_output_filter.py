@@ -5,13 +5,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 
-from output_filter import dirty_result_reasons  # noqa: E402
+from output_filter import clean_result_species_name, dirty_result_reasons  # noqa: E402
 
 SETTINGS = {
     "enabled": True,
     "dropPersonAlways": True,
     "lowConfidenceSpeciesThreshold": 0.5,
-    "highConfidenceGenusThreshold": 0.5,
 }
 
 AVILIST_BIRDS = {"Squirrel Cuckoo", "Snakebird", "Rat Falcon"}
@@ -21,7 +20,7 @@ def resolver(name):
     return {"stableId": "avibase-test"} if name in AVILIST_BIRDS else None
 
 
-def result(name, confidence, person=False, categories="Some species", **flags):
+def result(name, confidence, person=False, categories="Some species", meta=None, **flags):
     report = {
         "name": name,
         "categories": categories,
@@ -29,7 +28,10 @@ def result(name, confidence, person=False, categories="Some species", **flags):
         "person": person,
     }
     report.update(flags)
-    return {"report": report}
+    payload = {"report": report}
+    if meta is not None:
+        payload["meta"] = meta
+    return payload
 
 
 class OutputFilterTests(unittest.TestCase):
@@ -42,31 +44,37 @@ class OutputFilterTests(unittest.TestCase):
         self.assertEqual(dirty_result_reasons(result("House Sparrow", 0.9), SETTINGS, resolver), [])
 
     def test_low_confidence_genus_kept(self):
-        self.assertEqual(
-            dirty_result_reasons(
-                result("Uncertain Poecile species", 0.4, categories="Poecile"),
-                SETTINGS,
-                resolver,
-            ),
-            [],
+        payload = result(
+            "Uncertain Poecile species", 0.4, categories="Poecile",
+            meta={"review": {"decision": "genus"}},
         )
+        self.assertEqual(dirty_result_reasons(payload, SETTINGS, resolver), [])
+        # dirty_result_reasons is pure; clearing is the caller's explicit step.
+        self.assertEqual(payload["report"]["name"], "Uncertain Poecile species")
+        clean_result_species_name(payload, SETTINGS)
+        self.assertEqual(payload["report"]["name"], "")
+        self.assertEqual(payload["report"]["categories"], "")
 
-    def test_high_confidence_genus_dropped(self):
-        reasons = dirty_result_reasons(
-            result("Uncertain Baeolophus species", 0.85, categories="Baeolophus"),
-            SETTINGS,
-            resolver,
+    def test_high_confidence_genus_kept_name_cleared(self):
+        payload = result(
+            "Uncertain Baeolophus species", 0.85, categories="Baeolophus",
+            meta={"review": {"decision": "genus"}},
         )
-        self.assertEqual([item["rule"] for item in reasons], ["high_confidence_genus"])
+        self.assertEqual(dirty_result_reasons(payload, SETTINGS, resolver), [])
+        clean_result_species_name(payload, SETTINGS)
+        self.assertEqual(payload["report"]["name"], "")
+        self.assertEqual(payload["report"]["categories"], "")
 
     def test_generic_results_kept(self):
         for name in ("Unknown", "Unknown Bird"):
             self.assertEqual(dirty_result_reasons(result(name, 0.95), SETTINGS, resolver), [])
 
-    def test_no_bird_result_dropped(self):
+    def test_no_bird_result_kept(self):
+        # dropNoBirdResults was removed from the contract; frame-gate
+        # suppression is governed by dropNoBirdFrames instead.
         settings = dict(SETTINGS, dropNoBirdResults=True)
         reasons = dirty_result_reasons(result("No Bird", 0.95), settings, resolver)
-        self.assertEqual([item["rule"] for item in reasons], ["no_bird_result"])
+        self.assertEqual(reasons, [])
 
     def test_disabled_keeps_everything(self):
         settings = dict(SETTINGS, enabled=False)
@@ -74,11 +82,10 @@ class OutputFilterTests(unittest.TestCase):
         self.assertEqual(dirty_result_reasons(result("Uncertain Pica species", 0.9), settings, resolver), [])
         self.assertEqual(dirty_result_reasons(result("Squirrel", 0.9), settings, resolver), [])
 
-    def test_person_does_not_drop_event(self):
+    def test_person_drops_event(self):
         for name in ("No Bird", "Unknown Bird", "House Sparrow"):
-            self.assertEqual(
-                dirty_result_reasons(result(name, 0.95, person=True), SETTINGS, resolver), []
-            )
+            reasons = dirty_result_reasons(result(name, 0.95, person=True), SETTINGS, resolver)
+            self.assertEqual([item["rule"] for item in reasons], ["person_present"], name)
 
     def test_non_bird_names_dropped(self):
         for name in ("Snake", "Rat", "Food Thief", "老鼠", "蛇"):
@@ -111,18 +118,23 @@ class OutputFilterTests(unittest.TestCase):
         )
         other = {"report": {"name": "No Bird", "confidence": 0.95}, "meta": {"decisionSource": "doubao_risk_review"}}
         self.assertEqual(dirty_result_reasons(other, settings), [])
-    def test_low_confidence_unknown_dropped(self):
-        reasons = dirty_result_reasons(result("Unknown Bird", 0.25), SETTINGS, resolver)
-        self.assertEqual([item["rule"] for item in reasons], ["low_confidence_unknown"])
-        reasons = dirty_result_reasons(result("Unknown", 0.0), SETTINGS, resolver)
-        self.assertEqual([item["rule"] for item in reasons], ["low_confidence_unknown"])
+    def test_low_confidence_unknown_kept_name_cleared(self):
+        payload = result("Unknown Bird", 0.25)
+        self.assertEqual(dirty_result_reasons(payload, SETTINGS, resolver), [])
+        self.assertEqual(payload["report"]["name"], "Unknown Bird")
+        clean_result_species_name(payload, SETTINGS)
+        self.assertEqual(payload["report"]["name"], "")
+        payload = result("Unknown", 0.0)
+        self.assertEqual(dirty_result_reasons(payload, SETTINGS, resolver), [])
+        clean_result_species_name(payload, SETTINGS)
+        self.assertEqual(payload["report"]["name"], "")
 
-    def test_confident_unknown_kept_and_no_bird_dropped(self):
+    def test_confident_unknown_kept_and_no_bird_kept(self):
         self.assertEqual(dirty_result_reasons(result("Unknown Bird", 0.9), SETTINGS, resolver), [])
         settings = dict(SETTINGS, dropNoBirdResults=True)
         self.assertEqual(
-            [item["rule"] for item in dirty_result_reasons(result("No Bird", 0.1), settings, resolver)],
-            ["no_bird_result"],
+            dirty_result_reasons(result("No Bird", 0.1), settings, resolver),
+            [],
         )
 
     def test_bird_names_with_animal_words_kept(self):

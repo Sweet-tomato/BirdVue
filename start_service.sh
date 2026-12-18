@@ -13,7 +13,7 @@ export PYTHONPATH="$PWD/pipeline:${PYTHONPATH:-}"
 
 # Runtime config (systemd EnvironmentFile 使用同一份文件，保证手工启动与守护进程一致)。
 # config/service.env 权限 600，含密钥，不入库；示例见 config/service.env.example。
-for env_file in config/service.env config/doubao.env; do
+for env_file in "${XDG_CONFIG_HOME:-$HOME/.config}/bird-service/service.env" config/service.env config/doubao.env; do
   if [ -f "$env_file" ]; then
     set -a
     # shellcheck disable=SC1090

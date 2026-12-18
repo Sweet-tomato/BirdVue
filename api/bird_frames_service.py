@@ -50,7 +50,7 @@ from api._common import (  # noqa: E402
 )
 from bioclip25_runtime import load_runtime as load_bundle_runtime, bundle_stats  # noqa: E402
 from doubao_report import REQUIRED_FIELDS as BUSINESS_FIELDS  # noqa: E402
-from output_filter import dirty_result_reasons  # noqa: E402
+from output_filter import clean_result_species_name, dirty_result_reasons  # noqa: E402
 from state_store import build_store  # noqa: E402
 
 CONFIG = Path(os.environ.get("BIRD_CONFIG", SERVICE_ROOT / "config" / "pipeline_config.json"))
@@ -73,6 +73,7 @@ log = logging.getLogger("bird_service")
 CPU_THREADS = int(os.environ.get("BIRD_CPU_THREADS", "4"))
 os.environ.setdefault("BIRD_CPU_THREADS", str(CPU_THREADS))
 CALLBACK_TIMEOUT_SECONDS = float(os.environ.get("BIRD_CALLBACK_TIMEOUT_SECONDS", "10"))
+DOWNLOAD_TIMEOUT_SECONDS = float(os.environ.get("BIRD_DOWNLOAD_TIMEOUT_SECONDS", "60"))
 CALLBACK_MAX_ATTEMPTS = max(1, int(os.environ.get("BIRD_CALLBACK_MAX_ATTEMPTS", "3")))
 CALLBACK_SECRET = os.environ.get("BIRD_CALLBACK_SECRET", "")
 CALLBACK_ALLOW_PRIVATE = os.environ.get("BIRD_CALLBACK_ALLOW_PRIVATE", "0").strip().lower() in ("1", "true", "yes")
@@ -493,6 +494,7 @@ async def _retention_loop(app: FastAPI) -> None:
         # 周期回收：worker 中途崩溃的 job 会永远卡在非终态，reap 成显式 error。
         # sqlite/redis 后端是同步 I/O，必须走线程池避免阻塞事件循环。
         try:
+            await run_in_threadpool(_cleanup_jobs, app)
             reaped = await run_in_threadpool(
                 app.state.jobs.reap_stale, JOB_TTL_SECONDS)
             if reaped:
@@ -555,7 +557,10 @@ def _download_image(url: str, directory: Path, index: int) -> Path:
         opener = _common_build_public_opener(url, 'image', no_redirect=True)
         with opener.open(request, timeout=30) as response, tmp.open("wb") as out:
             total = 0
+            deadline = time.monotonic() + DOWNLOAD_TIMEOUT_SECONDS
             while True:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("image_download_timeout")
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
@@ -669,6 +674,10 @@ def _dispatch_callback(app: FastAPI, request_id: str, job: dict[str, Any]) -> No
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not API_KEY and os.environ.get("BIRD_ALLOW_NO_AUTH", "").strip().lower() not in ("1", "true", "yes"):
+        raise RuntimeError(
+            "BIRD_API_KEY is required; set BIRD_ALLOW_NO_AUTH=1 only for local development"
+        )
     _setup_file_logging()
     app.state.runtime = None
     app.state.ready = False
@@ -787,6 +796,7 @@ async def _worker(app: FastAPI):
                 log.warning("dirty_result_filtered requestId=%s kind=jobs reasons=%s",
                             request_id, json.dumps(dirty_reasons, ensure_ascii=False))
                 continue
+            clean_result_species_name(job["result"], output_filter)
             job["status"] = "done"
             job["prepared"] = None
             job["updatedAt"] = time.time()
@@ -922,6 +932,7 @@ async def identify(
                     status_code=422,
                     detail={"code": "dirty_result", "reasons": dirty_reasons},
                 )
+            clean_result_species_name(result, output_filter)
             return bird_cli.with_chinese_intermediate(
                 result, bird_cli.intermediate_in_chinese(output["meta"]))
     finally:
@@ -944,7 +955,6 @@ async def create_job_async(
     submit_meta = _submit_meta(payload)
     submit_meta.pop("callbackUrl", None)
     header_meta = _header_meta(request)
-    _cleanup_jobs(app)
     request_id = uuid.uuid4().hex
     directory = _request_dir("jobs", request_id)
     directory.mkdir(parents=True, exist_ok=True)

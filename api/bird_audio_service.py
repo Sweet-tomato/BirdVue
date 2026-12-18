@@ -165,6 +165,10 @@ async def _retention_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not API_KEY and os.environ.get("BIRD_ALLOW_NO_AUTH", "").strip().lower() not in ("1", "true", "yes"):
+        raise RuntimeError(
+            "BIRD_API_KEY is required; set BIRD_ALLOW_NO_AUTH=1 only for local development"
+        )
     _setup_file_logging()
     app.state.engine = None
     app.state.ready = False

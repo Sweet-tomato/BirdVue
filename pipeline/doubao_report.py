@@ -450,7 +450,7 @@ def post_responses_request(payload, api_key, base_url, timeout, max_attempts, ca
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
-            body = error.read().decode("utf-8", errors="replace")
+            body = error.read(65536).decode("utf-8", errors="replace")
             try:
                 message = json.loads(body).get("error", {}).get("message") or body
             except json.JSONDecodeError:
@@ -470,12 +470,12 @@ def post_responses_request(payload, api_key, base_url, timeout, max_attempts, ca
             if not (500 <= error.code < 600) or attempt >= attempts:
                 raise RuntimeError(f"Doubao request failed ({error.code}): {message}") from error
             last_error = error
-            time.sleep(1)
+            time.sleep(min(2 ** (attempt - 1), 10))
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             last_error = error
             if attempt >= attempts:
                 raise
-            time.sleep(1)
+            time.sleep(min(2 ** (attempt - 1), 10))
     if last_error is not None:
         raise last_error
     raise RuntimeError("Doubao request failed: no response")
@@ -799,7 +799,7 @@ def challenge_candidate_context(local_result, existing_candidates, settings):
 
 
 def select_open_set_candidates(review, local_result, existing_candidates, settings,
-                               vlm_quality_score=50):
+                               local_quality_score=50):
     status = {
         "enabled": bool(settings.get("enabled", False)),
         "eligible": False,
@@ -813,7 +813,7 @@ def select_open_set_candidates(review, local_result, existing_candidates, settin
     if local_result.get("_openSetEscapeSecondPass"):
         status["reason"] = "already_in_second_pass"
         return [], status
-    if int(vlm_quality_score) < 50:
+    if int(local_quality_score) < 50:
         status["reason"] = "image_quality_below_species_threshold"
         return [], status
     decision = review.get("decision")
@@ -1773,7 +1773,7 @@ def enforce_candidate_decision(
         color_support_count=color_support_count,
         conflict_count=conflict_count,
         head_visible=head_visible,
-        quality_score=int(report.get("qualityScore") or 0),
+        quality_score=int(quality_score or 0),
         decision=decision,
         enabled=domestic_enabled,
     )
@@ -1809,12 +1809,12 @@ def enforce_candidate_decision(
     evidence_policy = review_evidence_policy(force_candidate, candidates)
     strict_pair_fields = evidence_policy["top1Top2StructuredFields"]
     relaxed_evidence = evidence_policy["relaxed"]
-    vlm_quality_score = int(report.get("qualityScore") or 0)
+    local_quality_score = int(quality_score or 0)
     species_gate_failed = decision == "candidate" and (
         # 头部不可见、低质量、颜色单证据都不能支撑物种结论。
         not head_visible
-        or vlm_quality_score < 50
-        or (vlm_quality_score < 60 and not head_complete and not domestic_exception)
+        or local_quality_score < 50
+        or (local_quality_score < 60 and not head_complete and not domestic_exception)
         or (diagnostic_support_count == 0 and not domestic_exception)
         or (
             not force_candidate
@@ -1849,7 +1849,7 @@ def enforce_candidate_decision(
             " Program validation rejected insufficient species evidence."
         )
     elif decision in {"genus", "family"} and (
-        vlm_quality_score < 50
+        local_quality_score < 50
         or distinguishing_support_count < max(2, int(minimum_supporting_features) - 1)
         or conflict_count > support_count
     ):
@@ -1950,7 +1950,16 @@ def validate_report(report, quality_score, allow_low_quality=False, allow_locati
         raise ValueError("qualityScore must be an integer between 0 and 100.")
     if not isinstance(report["canIdentify"], bool):
         raise ValueError("canIdentify must be boolean.")
-    if not 0 <= float(report["confidence"]) <= 1:
+    if report["canIdentify"] and str(report["name"]).casefold() in {
+        "", "no bird", "unknown", "unknown bird"
+    }:
+        raise ValueError("canIdentify must be false for unknown/no-bird names.")
+    confidence = report["confidence"]
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float))
+        or not 0 <= float(confidence) <= 1
+    ):
         raise ValueError("confidence must be between 0 and 1.")
     if report["qualityScore"] < 50 and report["canIdentify"] and not allow_low_quality:
         raise ValueError("canIdentify must be false when qualityScore is below 50.")
@@ -1962,7 +1971,7 @@ def validate_report(report, quality_score, allow_low_quality=False, allow_locati
     for field in ("colorTags", "patternTags", "shapeTags", "behaviorTags", "healthIssues"):
         if not isinstance(report[field], list) or any(isinstance(value, bool) or not isinstance(value, int) for value in report[field]):
             raise ValueError(f"{field} must be an integer array.")
-    for field in ("flock", "person"):
+    for field in ("bird", "flock", "person", "squirrel", "raccoon", "rattus", "snake", "opossum", "animal"):
         if not isinstance(report[field], bool):
             raise ValueError(f"{field} must be boolean.")
 
@@ -2046,7 +2055,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
     elif decision not in {"reject_all", "genus", "family"}:
         status["reason"] = "first_pass_decision_kept"
         return status
-    if int(report.get("qualityScore") or 0) < int(settings.get("proposalMinimumQuality", 50)):
+    if int(quality_score or 0) < int(settings.get("proposalMinimumQuality", 50)):
         status["reason"] = "image_quality_below_proposal_threshold"
         return status
     minimum_features = int(
@@ -2808,7 +2817,7 @@ name 使用完整 eBird 英文常用名，categories 使用双名法拉丁学名
         local_result,
         candidates["candidateSlots"],
         escape_settings,
-        vlm_quality_score=int(report.get("qualityScore") or 0),
+        local_quality_score=int(quality_score or 0),
     )
     meta["openSetEscape"] = escape_status
     if not accepted:

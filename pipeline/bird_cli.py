@@ -2550,6 +2550,61 @@ def _event_frame_crops(event_images, local_result, limit=2):
     return [crop for _, crop in candidates[:limit]]
 
 
+def _gate_no_bird_output(local_result, frame_gate, started, review_mode, review_trigger):
+    """帧门无鸟时的统一收口：跳过 VLM，返回未确认报告。"""
+    report = uncertain_report(local_result, "detection_gate_no_bird")
+    doubao_meta = {
+        "status": "skipped",
+        "reason": "detection_gate_no_bird",
+        "latencyMs": 0,
+    }
+    output = finalize_decision(
+        report, doubao_meta, local_result, "local_detection_gate_no_bird"
+    )
+    output["meta"].update({
+        "reviewMode": review_mode,
+        "reviewTrigger": review_trigger,
+        "frameGate": frame_gate,
+        "totalLatencyMs": round((time.perf_counter() - started) * 1000),
+    })
+    return output
+
+
+def _run_doubao_review(original, focus, local_result, config, review_trigger,
+                       event_kwargs=None, request_id=None):
+    """一次豆包复核 + visual consensus guard；失败降级为 uncertain 报告。"""
+    review_started = time.perf_counter()
+    try:
+        report, doubao_meta = create_boss_report(
+            original, focus, local_result,
+            local_result["qualityScore"], review_trigger=review_trigger,
+            **(event_kwargs or {}), request_id=request_id,
+        )
+        doubao_meta["status"] = "ok"
+        decision_source = (
+            "doubao_open_set_escape_review"
+            if (doubao_meta.get("openSetEscape") or {}).get("approved")
+            else f"doubao_{review_trigger}_review"
+        )
+        report, doubao_meta, guard_status = apply_visual_consensus_guard(
+            report, doubao_meta, local_result, config,
+        )
+        doubao_meta["visualConsensusGuard"] = guard_status
+        if guard_status.get("applied"):
+            decision_source = f"visual_consensus_guard_after_{review_trigger}_review"
+    except Exception as error:  # noqa: BLE001
+        report = uncertain_report(local_result, "api_failure")
+        doubao_meta = {
+            "status": "error",
+            "reviewTrigger": review_trigger,
+            "errorType": type(error).__name__,
+            "error": str(error),
+            "latencyMs": round((time.perf_counter() - review_started) * 1000),
+        }
+        decision_source = f"uncertain_after_{review_trigger}_review_failure"
+    return report, doubao_meta, decision_source
+
+
 def review_prepared(prepared):
     """Run exactly one Doubao forced review on a prepared local result."""
     local_result = prepared["localResult"]
@@ -2557,54 +2612,14 @@ def review_prepared(prepared):
     started = prepared["started"]
     frame_gate = prepared["frameGate"]
     if frame_gate.get("enabled") and not frame_gate.get("indexes"):
-        report = uncertain_report(local_result, "detection_gate_no_bird")
-        doubao_meta = {
-            "status": "skipped",
-            "reason": "detection_gate_no_bird",
-            "latencyMs": 0,
-        }
-        output = finalize_decision(
-            report, doubao_meta, local_result, "local_detection_gate_no_bird"
-        )
-        output["meta"].update({
-            "reviewMode": "on",
-            "reviewTrigger": "forced",
-            "frameGate": frame_gate,
-            "totalLatencyMs": round((time.perf_counter() - started) * 1000),
-        })
-        return output
+        return _gate_no_bird_output(local_result, frame_gate, started, "on", "forced")
     event_kwargs = {"event_images": prepared["eventImages"]} if prepared.get("eventImages") else {}
     if event_kwargs and prepared.get("eventFocusCrops"):
         event_kwargs["event_focus_crops"] = prepared["eventFocusCrops"]
-    review_started = time.perf_counter()
-    try:
-        report, doubao_meta = create_boss_report(
-            prepared["original"], prepared["focus"], local_result,
-            local_result["qualityScore"], review_trigger="forced", **event_kwargs,
-            request_id=prepared.get("requestId"),
-        )
-        doubao_meta["status"] = "ok"
-        decision_source = (
-            "doubao_open_set_escape_review"
-            if (doubao_meta.get("openSetEscape") or {}).get("approved")
-            else "doubao_forced_review"
-        )
-        report, doubao_meta, guard_status = apply_visual_consensus_guard(
-            report, doubao_meta, local_result, config,
-        )
-        doubao_meta["visualConsensusGuard"] = guard_status
-        if guard_status.get("applied"):
-            decision_source = "visual_consensus_guard_after_forced_review"
-    except Exception as error:  # noqa: BLE001
-        report = uncertain_report(local_result, "api_failure")
-        doubao_meta = {
-            "status": "error",
-            "reviewTrigger": "forced",
-            "errorType": type(error).__name__,
-            "error": str(error),
-            "latencyMs": round((time.perf_counter() - review_started) * 1000),
-        }
-        decision_source = "uncertain_after_forced_review_failure"
+    report, doubao_meta, decision_source = _run_doubao_review(
+        prepared["original"], prepared["focus"], local_result, config, "forced",
+        event_kwargs, request_id=prepared.get("requestId"),
+    )
 
     output = finalize_decision(report, doubao_meta, local_result, decision_source)
     output["meta"].update({
@@ -2672,22 +2687,7 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
     frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
     local_result["frameGate"] = frame_gate
     if frame_gate["enabled"] and not frame_gate["indexes"]:
-        report = uncertain_report(local_result, "detection_gate_no_bird")
-        doubao_meta = {
-            "status": "skipped",
-            "reason": "detection_gate_no_bird",
-            "latencyMs": 0,
-        }
-        output = finalize_decision(
-            report, doubao_meta, local_result, "local_detection_gate_no_bird"
-        )
-        output["meta"].update({
-            "reviewMode": review_mode,
-            "reviewTrigger": None,
-            "frameGate": frame_gate,
-            "totalLatencyMs": round((time.perf_counter() - started) * 1000),
-        })
-        return output
+        return _gate_no_bird_output(local_result, frame_gate, started, review_mode, None)
     event_kwargs = {}
     images, crops = _event_vlm_inputs(
         config, image_path, extra_frames, frame_gate, local_result
@@ -2701,41 +2701,9 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
     review_trigger = "forced" if review_mode == "on" else "risk" if should_review else None
 
     if should_review:
-        review_started = time.perf_counter()
-        try:
-            report, doubao_meta = create_boss_report(
-                original,
-                focus,
-                local_result,
-                local_result["qualityScore"],
-                review_trigger=review_trigger,
-                **event_kwargs,
-            )
-            doubao_meta["status"] = "ok"
-            decision_source = (
-                "doubao_open_set_escape_review"
-                if (doubao_meta.get("openSetEscape") or {}).get("approved")
-                else f"doubao_{review_trigger}_review"
-            )
-            report, doubao_meta, guard_status = apply_visual_consensus_guard(
-                report,
-                doubao_meta,
-                local_result,
-                config,
-            )
-            doubao_meta["visualConsensusGuard"] = guard_status
-            if guard_status.get("applied"):
-                decision_source = f"visual_consensus_guard_after_{review_trigger}_review"
-        except Exception as error:
-            report = uncertain_report(local_result, "api_failure")
-            doubao_meta = {
-                "status": "error",
-                "reviewTrigger": review_trigger,
-                "errorType": type(error).__name__,
-                "error": str(error),
-                "latencyMs": round((time.perf_counter() - review_started) * 1000),
-            }
-            decision_source = f"uncertain_after_{review_trigger}_review_failure"
+        report, doubao_meta, decision_source = _run_doubao_review(
+            original, focus, local_result, config, review_trigger, event_kwargs,
+        )
     elif needs_review:
         reason = local_result["risk"]["blockingReasons"][0]
         report = uncertain_report(local_result, reason)

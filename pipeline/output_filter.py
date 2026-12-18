@@ -10,8 +10,14 @@ Rules (configured under ``outputFilter`` in pipeline_config.json):
   confidence below ``unknownConfidenceThreshold`` keeps the event but clears
   the name, so the device receives an empty label instead of a dropped result.
   ``No Bird`` stays exempt.
-- genus / family decisions: keep the event but clear the name, so only
-  explicit species labels are returned.
+- genus / family decisions: keep the event but clear the name (via
+  ``clean_result_species_name``), so only explicit species labels are returned.
+- thief events: a non-bird/``thief`` name with an animal flag (squirrel,
+  snake, raccoon, rattus, opossum) is kept unless confidence is below
+  ``lowConfidenceThiefThreshold`` (falls back to the species threshold);
+  a bare ``thief`` label with no flag is dropped.
+- ``exemptOpenSetEscape``: results from the open-set escape review are
+  exempt from the confidence gate.
 - ``low_confidence_species``: species-level result with confidence below
   ``lowConfidenceSpeciesThreshold``.
 - ``no_bird_frames``: the detector gate skipped the VLM call and the event
@@ -92,33 +98,75 @@ def dirty_result_reasons(result, settings, resolver=None):
         confidence = float(confidence)
     if bool(settings.get("dropPersonAlways", True)) and report.get("person") is True:
         return [{"rule": "person_present", "name": name}]
+    if settings.get("exemptOpenSetEscape") and (
+        (result or {}).get("meta") or {}
+    ).get("decisionSource") == "doubao_open_set_escape_review":
+        return []
     meta = (result or {}).get("meta") or {}
     review = meta.get("review") if isinstance(meta, dict) else None
     decision = review.get("decision") if isinstance(review, dict) else None
     if decision in {"genus", "family"}:
-        # 只到属/科的结果不返回名称，避免非明确物种数据。
-        _clear_species_name(result, report)
+        # 只到属/科的结果不返回名称（由 clean_result_species_name 清空），
+        # 本函数保持纯判断，不原地改数据。
         return []
     if name not in GENERIC_NAMES and _name_has_non_bird_term(name, settings):
+        flagged = any(
+            report.get(flag) is True
+            for flag in ("squirrel", "snake", "raccoon", "rattus", "opossum")
+        )
+        if flagged:
+            thief_threshold = float(settings.get(
+                "lowConfidenceThiefThreshold",
+                settings.get("lowConfidenceSpeciesThreshold", 0.5),
+            ))
+            effective = 0.0 if confidence is None else confidence
+            if effective < thief_threshold:
+                return [{
+                    "rule": "low_confidence_thief",
+                    "name": name,
+                    "confidence": round(effective, 4),
+                    "threshold": thief_threshold,
+                }]
+            return []
+        if name.casefold() in {"thief", "偷吃贼"}:
+            return [{"rule": "thief_without_animal_flag", "name": name}]
         resolve = resolver or _default_resolver
         if resolve(name) is None:
             return [{"rule": "non_bird_name", "name": name}]
     if name in UNKNOWN_NAMES:
-        threshold = float(settings.get("unknownConfidenceThreshold", 0.4))
-        if confidence is not None and confidence < threshold:
-            # 低置信未确认结果保留事件，只清空名称，不整条丢弃。
-            _clear_species_name(result, report)
         return []
     if name in GENERIC_NAMES:
         return []
-    if confidence is None:
-        return []
+    effective_confidence = 0.0 if confidence is None else confidence
     threshold = float(settings.get("lowConfidenceSpeciesThreshold", 0.5))
-    if confidence < threshold:
+    if effective_confidence < threshold:
         return [{
             "rule": "low_confidence_species",
             "name": name,
-            "confidence": round(confidence, 4),
+            "confidence": round(effective_confidence, 4),
             "threshold": threshold,
         }]
     return []
+
+
+def clean_result_species_name(result, settings):
+    """清空属/科级与低置信 Unknown 结果的名称（调用方在判断无误后显式调用）。"""
+    settings = settings or {}
+    if not bool(settings.get("enabled", False)):
+        return
+    report = (result or {}).get("report") or {}
+    meta = (result or {}).get("meta") or {}
+    review = meta.get("review") if isinstance(meta, dict) else None
+    decision = review.get("decision") if isinstance(review, dict) else None
+    if decision in {"genus", "family"}:
+        _clear_species_name(result, report)
+        return
+    name = str(report.get("name") or "").strip()
+    if name not in UNKNOWN_NAMES:
+        return
+    confidence = report.get("confidence")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        return
+    threshold = float(settings.get("unknownConfidenceThreshold", 0.4))
+    if float(confidence) < threshold:
+        _clear_species_name(result, report)
