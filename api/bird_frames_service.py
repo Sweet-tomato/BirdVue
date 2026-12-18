@@ -752,14 +752,17 @@ async def _worker(app: FastAPI):
                 )
             else:
                 # 模型部署端模式：BIRD_REVIEW_ENABLED=0，只产出本地 Top5 与性状子句。
+                output = _local_only_output(prepared)
                 job["result"] = _final_result(
-                    _local_only_output(prepared), request_id=request_id,
+                    output, request_id=request_id,
                     submit=job.get("submit"), headers=job.get("headers"),
                     frame_count=len(paths),
                     best_index=job.get("bestImageIndex") or 0,
                     frame_order=job.get("frameOrder"),
                     latency_ms=int((time.time() - job.get("createdAt", time.time())) * 1000),
                 )
+            # 中间结果的中文呈现只附在对外副本上；过滤规则、日志、回调仍用英文对象。
+            job["intermediateZh"] = bird_cli.intermediate_in_chinese(output["meta"])
             log.info("result_ready requestId=%s kind=jobs result=%s",
                      request_id, json.dumps(job["result"], ensure_ascii=False))
             output_filter = (app.state.runtime[1]._pipeline_config or {}).get("outputFilter") or {}
@@ -770,19 +773,25 @@ async def _worker(app: FastAPI):
                 job["prepared"] = None
                 job["status"] = "filtered"
                 job["updatedAt"] = time.time()
-                _persist(paths[0].parent, "filtered.json", {
+                filtered = {
                     "requestId": request_id,
                     "status": "filtered",
                     "reasons": dirty_reasons,
                     "finishedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
-                })
+                }
+                filtered["中间结果"] = {
+                    **job["intermediateZh"],
+                    "过滤原因": bird_cli.intermediate_in_chinese(dirty_reasons),
+                }
+                _persist(paths[0].parent, "filtered.json", filtered)
                 log.warning("dirty_result_filtered requestId=%s kind=jobs reasons=%s",
                             request_id, json.dumps(dirty_reasons, ensure_ascii=False))
                 continue
             job["status"] = "done"
             job["prepared"] = None
             job["updatedAt"] = time.time()
-            _persist(paths[0].parent, "result.json", job["result"])
+            _persist(paths[0].parent, "result.json",
+                     bird_cli.with_chinese_intermediate(job["result"], job["intermediateZh"]))
             _dispatch_callback(app, request_id, job)
         except Exception as error:  # noqa: BLE001
             if job:
@@ -913,7 +922,8 @@ async def identify(
                     status_code=422,
                     detail={"code": "dirty_result", "reasons": dirty_reasons},
                 )
-            return result
+            return bird_cli.with_chinese_intermediate(
+                result, bird_cli.intermediate_in_chinese(output["meta"]))
     finally:
         _drop_request_dir(paths)
 
@@ -991,13 +1001,15 @@ async def get_result(request: Request, request_id: str,
         )
     if job["status"] == "done":
         # 完成态直接返回最终结果，结构与 /v1/identify 完全一致（status=ok）。
-        response = JSONResponse(status_code=200, content=job["result"])
+        response = JSONResponse(status_code=200, content=bird_cli.with_chinese_intermediate(
+            job["result"], job.get("intermediateZh")))
     else:
         response = JSONResponse(status_code=200, content=_attach_submit({
             "requestId": request_id,
             "status": job["status"],
             "frameCount": job.get("frameCount"),
             "local": job.get("local"),
+            "中间结果": bird_cli.intermediate_in_chinese(job.get("local")),
             "error": job.get("error"),
         }, job.get("submit") or {}, job.get("imageUrls") or [], job.get("headers") or {}))
     # 读取埋点：确认调用方是否真的取走了结果、拿到时任务是否已完成。

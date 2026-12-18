@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -1145,14 +1146,148 @@ def encode_frame_embedding(image_path, torch, preprocess, model, focus_net,
     return feature.cpu().numpy(), focus_meta
 
 
-def analyze_local(image_path, runtime, region=None, use_crop=True,
-                  extra_frames=(), observation=None, frame_detections=None):
+@dataclass
+class _FocusDetection:
+    """读图与聚焦检测的产物。"""
+
+    original: object  # 脱去 EXIF 方向的原图
+    focus: object  # 实际参与编码的聚焦裁剪图；未启用裁剪或未检出鸟时为 None
+    focus_meta: dict  # 聚焦检测元数据（检测框、得分、原因等）
+    quality_score: int  # 本地画质分（0-100）
+    fine_grained_settings: dict  # 细粒度细节视图配置
+
+
+@dataclass
+class _ViewEncoding:
+    """视图编码融合的产物。"""
+
+    view_features: object  # 各视图（原图、聚焦图）各自的特征向量，形状 [视图数, 维度]
+    fused_feature: object  # 原图与聚焦图融合后的单帧特征向量，形状 [1, 维度]
+    focus_weight: float  # 融合时聚焦图所占权重；没有聚焦图时为 0
+    head_probabilities: object  # 闭集分类头输出的概率分布；未加载分类头时为 None
+    image_embedding: object  # 融合特征转成的向量
+
+
+@dataclass
+class _FrameFusion:
+    """多帧融合的产物。"""
+
+    image_embedding: object  # 参与检索的帧向量；多帧时为逐维取最大值后的结果
+    frame_embeddings: list  # 各帧向量，主帧在最前
+    frame_focus: list  # 各帧的聚焦检测元数据，主帧在最前
+    fusion_mode: str  # 多帧候选融合方式（multiFrame.candidateFusion）
+
+
+@dataclass
+class _ViewScores:
+    """相似度计算的产物：各视图与两个候选库的相似度。"""
+
+    baseline_global_scores: object  # 融合帧向量对主候选库
+    baseline_supplemental_scores: object  # 融合帧向量对补充候选库
+    original_scores: object  # 原图向量对主候选库
+    supplemental_original_scores: object  # 原图向量对补充候选库
+    focus_scores: object  # 聚焦图向量对主候选库；没有聚焦图时为 None
+    supplemental_focus_scores: object  # 聚焦图向量对补充候选库；没有聚焦图时为 None
+
+
+@dataclass
+class _GeographicFilter:
+    """地理硬过滤的产物。"""
+
+    allowed_species_ids: object  # 地点所在网格内有分布记录的物种编号集合；未启用时为 None
+    status: dict  # 地理硬过滤的状态说明
+
+
+@dataclass
+class _FineGrained:
+    """细粒度细节视图的产物。"""
+
+    detail_trigger_reason: str  # 是否生成细节视图及原因
+    should_build_details: bool  # 是否生成了细节视图
+    detail_views: list  # 生成的细节视图
+    fine_global_scores: object  # 细节视图参与后的主候选库相似度；未生成时为 None
+    fine_supplemental_scores: object  # 细节视图参与后的补充候选库相似度；未生成时为 None
+    fine_grained_active: bool  # 细节视图相似度是否实际替换了基础相似度
+    global_scores: object  # 后续检索实际使用的主候选库相似度
+    supplemental_scores: object  # 后续检索实际使用的补充候选库相似度
+
+
+@dataclass
+class _CandidateSets:
+    """候选行生成的产物：各种口径下的前几名候选行。"""
+
+    max_bonus: float  # 地区加分上限
+    primary_raw_rows: list  # 主候选库，原始相似度
+    primary_adjusted_rows: list  # 主候选库，含地区加分
+    primary_original_rows: list  # 主候选库，仅原图，含地区加分
+    primary_original_raw_rows: list  # 主候选库，仅原图，原始相似度
+    primary_focus_rows: list  # 主候选库，仅聚焦图，含地区加分；没有聚焦图时为 None
+    primary_focus_raw_rows: list  # 主候选库，仅聚焦图，原始相似度；没有聚焦图时为 None
+    supplemental_raw_rows: list  # 补充候选库，原始相似度
+    supplemental_rows: list  # 补充候选库，含地区加分
+    supplemental_original_raw_rows: list  # 补充候选库，仅原图，原始相似度
+    supplemental_original_rows: list  # 补充候选库，仅原图，含地区加分
+    supplemental_focus_raw_rows: list  # 补充候选库，仅聚焦图，原始相似度；没有聚焦图时为 None
+    supplemental_focus_rows: list  # 补充候选库，仅聚焦图，含地区加分；没有聚焦图时为 None
+    fine_grained_rows: list  # 细节视图相似度下的合并候选；没有细节视图时为 None
+
+
+@dataclass
+class _MergedCandidates:
+    """候选合并的产物。"""
+
+    merge_mode: str  # 候选合并方式（supplementalCandidates.mergeMode）
+    raw_rows: list  # 原始相似度口径的候选
+    adjusted_rows: list  # 含地区加分口径的候选
+    original_raw_rows: list  # 仅原图、原始相似度口径的候选
+    original_rows: list  # 仅原图、含地区加分口径的候选
+    focus_raw_rows: list  # 仅聚焦图、原始相似度口径的候选；没有聚焦图时为 None
+    focus_rows: list  # 仅聚焦图、含地区加分口径的候选；没有聚焦图时为 None
+
+
+@dataclass
+class _OpenSetCandidatePool:
+    """开放集候选池的产物。"""
+
+    settings: dict  # 开放集跳出配置
+    pool: list  # 供大模型提出候选之外物种时参考的候选池；未启用时为空
+
+
+@dataclass
+class _ReviewShortlist:
+    """复核短名单与地理加成的产物。"""
+
+    review_max_candidates: int  # 短名单最多保留几个候选
+    review_candidates: list  # 送给大模型复核的候选短名单
+    supplemental_coverage: dict  # 补充候选覆盖情况
+    geographic_bonuses: dict  # 地理先验给各物种的加分；没有可用地点时为空
+    geographic_status: dict  # 地理加成的状态说明
+    resolved_observation: dict  # 最终使用的位置信息（请求位置，否则取配置中的位置）
+
+
+@dataclass
+class _PrototypeRetrieval:
+    """原型图库检索的产物。"""
+
+    prototype_config: dict  # 原型图库配置
+    prototype_rows: list  # 原型图库检索到的候选行
+    prototype_status: dict  # 原型图库的加载状态
+
+
+@dataclass
+class _PrototypeFusion:
+    """场景路由与原型融合的产物。"""
+
+    scene_router: dict  # 场景路由结果
+    bird_presence_gate: str  # 判定“有鸟”所依据的信号
+    review_candidates: list  # 原型候选并入后的复核短名单
+    prototype_fusion: dict  # 原型候选并入情况的说明
+
+
+def _read_image_and_detect_focus(image_path, focus_net, use_crop, frame_detections, config):
+    """读图与聚焦检测：取原图，复用或新算聚焦裁剪，并给出本地画质分。"""
     from PIL import Image, ImageOps
 
-    torch, model, preprocess, head, logit_scale, classes, global_labels, common_names, global_text, focus_net = runtime
-    config = model._pipeline_config
-    region = validate_region(region, model._region_priors)
-    started = time.perf_counter()
     with Image.open(image_path) as image:
         original = ImageOps.exif_transpose(image).convert("RGB")
     cached_focus, cached_meta, cached = _cached_focus(image_path, frame_detections)
@@ -1165,33 +1300,62 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         focus_meta = {**focus_meta, "focusUsed": False, "focusReason": "disabled_by_option"}
     quality_score = local_quality_score(original, focus_meta, config.get("localQuality"))
     fine_grained_settings = parse_fine_grained_settings(config)
+
+    return _FocusDetection(
+        original=original,
+        focus=focus,
+        focus_meta=focus_meta,
+        quality_score=quality_score,
+        fine_grained_settings=fine_grained_settings,
+    )
+
+
+def _encode_views(runtime, detection):
+    """视图编码融合：原图与聚焦图各编码一次，再融合成单帧向量。"""
+    torch, model, preprocess, head, logit_scale = runtime[:5]
+    original, focus, focus_meta = detection.original, detection.focus, detection.focus_meta
     views = [original] + ([focus] if focus is not None else [])
     tensor = torch.stack([preprocess(view) for view in views]).to(
         getattr(model, "_inference_device", "cpu")
     )
     with _MODEL_SEMAPHORE, torch.inference_mode():
-        features = torch.nn.functional.normalize(model.encode_image(tensor), dim=-1)
+        view_features = torch.nn.functional.normalize(model.encode_image(tensor), dim=-1)
         if focus is not None:
             if focus_meta.get("multipleBirds"):
                 # Multiple birds in one frame: use the primary crop only.
                 focus_weight = 1.0
-                feature = features[1].unsqueeze(0)
+                fused_feature = view_features[1].unsqueeze(0)
             else:
                 detection_score = float(focus_meta["score"] or 0)
                 focus_weight = 0.65 if detection_score >= FULL_FRAME_ACCEPT else 0.55
-                feature = torch.nn.functional.normalize(
-                    features[0] * (1 - focus_weight) + features[1] * focus_weight,
+                fused_feature = torch.nn.functional.normalize(
+                    view_features[0] * (1 - focus_weight) + view_features[1] * focus_weight,
                     dim=-1,
                 ).unsqueeze(0)
         else:
             focus_weight = 0.0
-            feature = features[0].unsqueeze(0)
+            fused_feature = view_features[0].unsqueeze(0)
         head_probabilities = None
         if head is not None:
-            head_logits = logit_scale * head(feature)
+            head_logits = logit_scale * head(fused_feature)
             head_probabilities = torch.softmax(head_logits, dim=-1).cpu().numpy()[0]
 
-    image_embedding = feature.cpu().numpy()[0]
+    image_embedding = fused_feature.cpu().numpy()[0]
+
+    return _ViewEncoding(
+        view_features=view_features,
+        fused_feature=fused_feature,
+        focus_weight=focus_weight,
+        head_probabilities=head_probabilities,
+        image_embedding=image_embedding,
+    )
+
+
+def _fuse_event_frames(runtime, encoding, detection, config, use_crop, extra_frames, frame_detections):
+    """多帧融合：其余事件帧各自编码后，与主帧逐维取最大值。"""
+    torch, model, preprocess, focus_net = runtime[0], runtime[1], runtime[2], runtime[-1]
+    image_embedding = encoding.image_embedding
+    focus_meta = detection.focus_meta
     frame_embeddings = [image_embedding]
     frame_focus = [focus_meta]
     fusion_mode = (config.get("multiFrame") or {}).get("candidateFusion", "embedding_max")
@@ -1218,6 +1382,21 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         image_embedding = image_embedding / max(
             float(np.linalg.norm(image_embedding)), 1e-12
         )
+
+    return _FrameFusion(
+        image_embedding=image_embedding,
+        frame_embeddings=frame_embeddings,
+        frame_focus=frame_focus,
+        fusion_mode=fusion_mode,
+    )
+
+
+def _score_views(runtime, encoding, fusion, detection):
+    """相似度计算：融合帧向量、原图向量、聚焦图向量分别对两个候选库算相似度。"""
+    model, global_text = runtime[1], runtime[8]
+    image_embedding, frame_embeddings = fusion.image_embedding, fusion.frame_embeddings
+    focus, view_features = detection.focus, encoding.view_features
+    fusion_mode = fusion.fusion_mode
     if len(frame_embeddings) > 1 and fusion_mode == "score_mean":
         frame_matrix = np.stack(frame_embeddings)
         baseline_global_scores = (global_text @ frame_matrix.T).mean(axis=1)
@@ -1225,15 +1404,34 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     else:
         baseline_global_scores = global_text @ image_embedding
         baseline_supplemental_scores = model._supplemental_text @ image_embedding
-    original_scores = global_text @ features[0].cpu().numpy()
-    supplemental_original_scores = model._supplemental_text @ features[0].cpu().numpy()
-    focus_scores = global_text @ features[1].cpu().numpy() if focus is not None else None
+    original_scores = global_text @ view_features[0].cpu().numpy()
+    supplemental_original_scores = model._supplemental_text @ view_features[0].cpu().numpy()
+    focus_scores = global_text @ view_features[1].cpu().numpy() if focus is not None else None
     supplemental_focus_scores = (
-        model._supplemental_text @ features[1].cpu().numpy()
+        model._supplemental_text @ view_features[1].cpu().numpy()
         if focus is not None
         else None
     )
 
+    return _ViewScores(
+        baseline_global_scores=baseline_global_scores,
+        baseline_supplemental_scores=baseline_supplemental_scores,
+        original_scores=original_scores,
+        supplemental_original_scores=supplemental_original_scores,
+        focus_scores=focus_scores,
+        supplemental_focus_scores=supplemental_focus_scores,
+    )
+
+
+def _apply_geographic_hard_filter(runtime, view_scores, observation, config):
+    """地理硬过滤：有有效地点时，把当地没有分布记录的物种从各路相似度中屏蔽。"""
+    model = runtime[1]
+    baseline_global_scores = view_scores.baseline_global_scores
+    baseline_supplemental_scores = view_scores.baseline_supplemental_scores
+    original_scores = view_scores.original_scores
+    supplemental_original_scores = view_scores.supplemental_original_scores
+    focus_scores = view_scores.focus_scores
+    supplemental_focus_scores = view_scores.supplemental_focus_scores
     # Hard geographic filter: when the device supplies a valid location, mask
     # every species without support in the containing distribution cell so the
     # local retrieval stage can only rank the regional avifauna. Missing
@@ -1280,6 +1478,30 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         geo_filter_status["allowedInRegistry"] = int(tax_mask.sum())
         geo_filter_status["supplementalAllowed"] = int(supplemental_mask.sum())
 
+    return (
+        _ViewScores(
+            baseline_global_scores=baseline_global_scores,
+            baseline_supplemental_scores=baseline_supplemental_scores,
+            original_scores=original_scores,
+            supplemental_original_scores=supplemental_original_scores,
+            focus_scores=focus_scores,
+            supplemental_focus_scores=supplemental_focus_scores,
+        ),
+        _GeographicFilter(
+            allowed_species_ids=geo_filter_ids,
+            status=geo_filter_status,
+        ),
+    )
+
+
+def _build_fine_grained_detail_views(runtime, detection, view_scores):
+    """细粒度细节视图：原图与聚焦图首选不一致时，放大局部再看一遍。"""
+    torch, model, preprocess, global_text = runtime[0], runtime[1], runtime[2], runtime[8]
+    focus, fine_grained_settings = detection.focus, detection.fine_grained_settings
+    baseline_global_scores, baseline_supplemental_scores = (
+        view_scores.baseline_global_scores, view_scores.baseline_supplemental_scores
+    )
+    original_scores, focus_scores = view_scores.original_scores, view_scores.focus_scores
     detail_trigger_reason = "disabled"
     should_build_details = False
     if fine_grained_settings["enabled"] and focus is not None:
@@ -1336,6 +1558,24 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         if fine_grained_active
         else baseline_supplemental_scores
     )
+
+    return _FineGrained(
+        detail_trigger_reason=detail_trigger_reason,
+        should_build_details=should_build_details,
+        detail_views=detail_views,
+        fine_global_scores=fine_global_scores,
+        fine_supplemental_scores=fine_supplemental_scores,
+        fine_grained_active=fine_grained_active,
+        global_scores=global_scores,
+        supplemental_scores=supplemental_scores,
+    )
+
+
+def _retrieve_prototype_candidates(runtime, encoding, fusion, geo_filter):
+    """原型图库检索：用帧向量在实拍图库里找最像的物种。"""
+    model = runtime[1]
+    image_embedding, view_features = fusion.image_embedding, encoding.view_features
+    geo_filter_ids = geo_filter.allowed_species_ids
     prototype_started = time.perf_counter()
     prototype_gallery = getattr(model, "_image_prototype_gallery", None)
     prototype_config = getattr(model, "_image_prototype_config", {}) or {}
@@ -1343,7 +1583,7 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     if prototype_query_view == "combined":
         prototype_query = image_embedding
     elif prototype_query_view == "original":
-        prototype_query = features[0].cpu().numpy()
+        prototype_query = view_features[0].cpu().numpy()
     else:
         raise ValueError(
             f"Unsupported image prototype query view: {prototype_query_view}"
@@ -1369,6 +1609,25 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         (time.perf_counter() - prototype_started) * 1000
     )
     prototype_status["queryView"] = prototype_query_view
+
+    return _PrototypeRetrieval(
+        prototype_config=prototype_config,
+        prototype_rows=prototype_rows,
+        prototype_status=prototype_status,
+    )
+
+
+def _build_candidate_sets(runtime, region, config, view_scores, fine_grained):
+    """候选行生成：按原图/聚焦图/融合帧、是否加地区加分、是否用细节视图，各排一次前几名。"""
+    model = runtime[1]
+    original_scores, supplemental_original_scores = (
+        view_scores.original_scores, view_scores.supplemental_original_scores
+    )
+    focus_scores, supplemental_focus_scores = view_scores.focus_scores, view_scores.supplemental_focus_scores
+    global_scores, supplemental_scores = fine_grained.global_scores, fine_grained.supplemental_scores
+    fine_global_scores, fine_supplemental_scores = (
+        fine_grained.fine_global_scores, fine_grained.fine_supplemental_scores
+    )
     max_bonus = float(config["region"]["maxBonus"])
     primary_raw_rows = candidate_rows(
         global_scores, model._taxonomy_by_index, model._valid_taxonomy_indices, TOP_K
@@ -1438,6 +1697,44 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
             score_key="adjustedSimilarity",
         )
 
+    return _CandidateSets(
+        max_bonus=max_bonus,
+        primary_raw_rows=primary_raw_rows,
+        primary_adjusted_rows=primary_adjusted_rows,
+        primary_original_rows=primary_original_rows,
+        primary_original_raw_rows=primary_original_raw_rows,
+        primary_focus_rows=primary_focus_rows,
+        primary_focus_raw_rows=primary_focus_raw_rows,
+        supplemental_raw_rows=supplemental_raw_rows,
+        supplemental_rows=supplemental_rows,
+        supplemental_original_raw_rows=supplemental_original_raw_rows,
+        supplemental_original_rows=supplemental_original_rows,
+        supplemental_focus_raw_rows=supplemental_focus_raw_rows,
+        supplemental_focus_rows=supplemental_focus_rows,
+        fine_grained_rows=fine_grained_rows,
+    )
+
+
+def _merge_candidates(candidate_sets, config):
+    """候选合并：按配置把主候选库与补充候选库的候选行合成一份。"""
+    primary_raw_rows, primary_adjusted_rows = (
+        candidate_sets.primary_raw_rows, candidate_sets.primary_adjusted_rows
+    )
+    primary_original_raw_rows, primary_original_rows = (
+        candidate_sets.primary_original_raw_rows, candidate_sets.primary_original_rows
+    )
+    primary_focus_raw_rows, primary_focus_rows = (
+        candidate_sets.primary_focus_raw_rows, candidate_sets.primary_focus_rows
+    )
+    supplemental_raw_rows, supplemental_rows = (
+        candidate_sets.supplemental_raw_rows, candidate_sets.supplemental_rows
+    )
+    supplemental_original_raw_rows, supplemental_original_rows = (
+        candidate_sets.supplemental_original_raw_rows, candidate_sets.supplemental_original_rows
+    )
+    supplemental_focus_raw_rows, supplemental_focus_rows = (
+        candidate_sets.supplemental_focus_raw_rows, candidate_sets.supplemental_focus_rows
+    )
     merge_mode = config["supplementalCandidates"].get("mergeMode", "legacy_conflict_gate")
     if merge_mode == "unified_score_topk":
         raw_rows = merge_candidate_rows(primary_raw_rows, supplemental_raw_rows)
@@ -1478,6 +1775,21 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     else:
         raise ValueError(f"Unsupported supplemental merge mode: {merge_mode}")
 
+    return _MergedCandidates(
+        merge_mode=merge_mode,
+        raw_rows=raw_rows,
+        adjusted_rows=adjusted_rows,
+        original_raw_rows=original_raw_rows,
+        original_rows=original_rows,
+        focus_raw_rows=focus_raw_rows,
+        focus_rows=focus_rows,
+    )
+
+
+def _build_open_set_pool(runtime, config, fine_grained, merge_mode):
+    """开放集候选池：启用开放集跳出时，取更大的候选范围供大模型提出候选之外的物种。"""
+    model = runtime[1]
+    global_scores, supplemental_scores = fine_grained.global_scores, fine_grained.supplemental_scores
     open_set_config = dict(config.get("openSetEscape") or {})
     open_set_pool = []
     if bool(open_set_config.get("enabled", False)):
@@ -1507,6 +1819,18 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
             else primary_open_set_rows
         )
 
+    return _OpenSetCandidatePool(settings=open_set_config, pool=open_set_pool)
+
+
+def _select_review_shortlist(runtime, config, observation, candidate_sets, merged, fine_grained, geo_filter):
+    """复核短名单与地理加成：先取复核候选，再按地点分布给当地物种加分重排。"""
+    model = runtime[1]
+    primary_raw_rows, supplemental_raw_rows = (
+        candidate_sets.primary_raw_rows, candidate_sets.supplemental_raw_rows
+    )
+    merge_mode = merged.merge_mode
+    global_scores, supplemental_scores = fine_grained.global_scores, fine_grained.supplemental_scores
+    geo_filter_status = geo_filter.status
     review_max_candidates = int(config["review"].get("maxCandidates", 3))
     if not 1 <= review_max_candidates <= TOP_K:
         raise ValueError(f"review.maxCandidates must be between 1 and {TOP_K}")
@@ -1518,9 +1842,9 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     )
     from geographic_prior import geographic_support
     # Request overrides replace, never mutate or partially merge shared location.
-    observation = dict(config.get("location") or {}) if observation is None else dict(observation)
+    resolved_observation = dict(config.get("location") or {}) if observation is None else dict(observation)
     geo_bonuses, geo_status = geographic_support(
-        config.get("geographicPrior") or {}, observation,
+        config.get("geographicPrior") or {}, resolved_observation,
         root=Path(config["_path"]).parent,
         taxonomy_version=config.get("taxonomy", {}).get("version"),
     )
@@ -1554,7 +1878,27 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         "allowedInRegistry": geo_filter_status.get("allowedInRegistry"),
     }
     geo_status["hardFiltering"] = bool(geo_filter_status.get("applied"))
-    scene_router = route_scene(feature, focus_meta, model)
+
+    return _ReviewShortlist(
+        review_max_candidates=review_max_candidates,
+        review_candidates=review_candidates,
+        supplemental_coverage=supplemental_coverage,
+        geographic_bonuses=geo_bonuses,
+        geographic_status=geo_status,
+        resolved_observation=resolved_observation,
+    )
+
+
+def _route_scene_and_fuse_prototype(runtime, encoding, detection, shortlist, prototype):
+    """场景路由与原型融合：判断画面是不是鸟，并按配置把原型候选并入复核短名单。"""
+    model = runtime[1]
+    fused_feature = encoding.fused_feature
+    focus_meta = detection.focus_meta
+    review_candidates, review_max_candidates = (
+        shortlist.review_candidates, shortlist.review_max_candidates
+    )
+    prototype_config, prototype_rows = prototype.prototype_config, prototype.prototype_rows
+    scene_router = route_scene(fused_feature, focus_meta, model)
     prototype_bird_gate = prototype_config.get(
         "birdPresenceGate", "scene_router"
     )
@@ -1590,6 +1934,52 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
         bird_present=prototype_bird_present,
     )
     prototype_fusion["birdPresenceGate"] = prototype_bird_gate
+
+    return _PrototypeFusion(
+        scene_router=scene_router,
+        bird_presence_gate=prototype_bird_gate,
+        review_candidates=review_candidates,
+        prototype_fusion=prototype_fusion,
+    )
+
+
+def _assemble_local_result(
+    image_path, runtime, region, config, extra_frames, started, detection, encoding, fusion,
+    fine_grained, candidate_sets, merged, open_set, shortlist, routed, prototype,
+):
+    """组装 local_result：把前面各阶段的产物按固定键顺序汇成一份字典。"""
+    model, classes, common_names = runtime[1], runtime[5], runtime[7]
+    original, focus, focus_meta, quality_score = (
+        detection.original, detection.focus, detection.focus_meta, detection.quality_score
+    )
+    fine_grained_settings = detection.fine_grained_settings
+    focus_weight, head_probabilities = encoding.focus_weight, encoding.head_probabilities
+    frame_embeddings, frame_focus, fusion_mode = (
+        fusion.frame_embeddings, fusion.frame_focus, fusion.fusion_mode
+    )
+    detail_trigger_reason, should_build_details, detail_views, fine_grained_active = (
+        fine_grained.detail_trigger_reason, fine_grained.should_build_details,
+        fine_grained.detail_views, fine_grained.fine_grained_active,
+    )
+    max_bonus, fine_grained_rows = candidate_sets.max_bonus, candidate_sets.fine_grained_rows
+    primary_raw_rows, primary_adjusted_rows = (
+        candidate_sets.primary_raw_rows, candidate_sets.primary_adjusted_rows
+    )
+    supplemental_raw_rows, supplemental_rows = (
+        candidate_sets.supplemental_raw_rows, candidate_sets.supplemental_rows
+    )
+    merge_mode, raw_rows, adjusted_rows = merged.merge_mode, merged.raw_rows, merged.adjusted_rows
+    original_raw_rows, original_rows = merged.original_raw_rows, merged.original_rows
+    focus_raw_rows, focus_rows = merged.focus_raw_rows, merged.focus_rows
+    open_set_config, open_set_pool = open_set.settings, open_set.pool
+    review_max_candidates = shortlist.review_max_candidates
+    supplemental_coverage, geo_status = shortlist.supplemental_coverage, shortlist.geographic_status
+    resolved_observation = shortlist.resolved_observation
+    scene_router, prototype_bird_gate = routed.scene_router, routed.bird_presence_gate
+    review_candidates, prototype_fusion = routed.review_candidates, routed.prototype_fusion
+    prototype_config, prototype_rows, prototype_status = (
+        prototype.prototype_config, prototype.prototype_rows, prototype.prototype_status
+    )
     provisional_candidate = {
         **adjusted_rows[0],
         "reason": "region_soft_adjusted_top1" if region and region != "GLOBAL" else "global_bioclip_top1",
@@ -1707,7 +2097,7 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
             "knowledgeGraph": resolve_knowledge_graph_settings(config),
             "openSetEscape": open_set_config,
         },
-        "location": observation,
+        "location": resolved_observation,
         "geographicPrior": geo_status,
         "candidateTraits": [
             {
@@ -1729,6 +2119,43 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
             "extraFrames": [str(path) for path in extra_frames if path is not None],
         }
     return local_result, original, focus
+
+
+def analyze_local(image_path, runtime, region=None, use_crop=True,
+                  extra_frames=(), observation=None, frame_detections=None):
+    """本地识别主链路，返回 ``(local_result, original, focus)``。
+
+    下面的调用顺序就是各个阶段的执行顺序，每个阶段只读取前面阶段的产物：
+    读图与聚焦检测 → 视图编码融合 → 多帧融合 → 相似度计算 → 地理硬过滤 →
+    细粒度细节视图 → 原型图库检索 → 候选行生成 → 候选合并 → 开放集候选池 →
+    复核短名单与地理加成 → 场景路由与原型融合 → 组装 local_result。
+    """
+    model, focus_net = runtime[1], runtime[-1]
+    config = model._pipeline_config
+    region = validate_region(region, model._region_priors)
+    started = time.perf_counter()
+    detection = _read_image_and_detect_focus(image_path, focus_net, use_crop, frame_detections, config)
+    encoding = _encode_views(runtime, detection)
+    fusion = _fuse_event_frames(
+        runtime, encoding, detection, config, use_crop, extra_frames, frame_detections
+    )
+    view_scores = _score_views(runtime, encoding, fusion, detection)
+    view_scores, geo_filter = _apply_geographic_hard_filter(
+        runtime, view_scores, observation, config
+    )
+    fine_grained = _build_fine_grained_detail_views(runtime, detection, view_scores)
+    prototype = _retrieve_prototype_candidates(runtime, encoding, fusion, geo_filter)
+    candidate_sets = _build_candidate_sets(runtime, region, config, view_scores, fine_grained)
+    merged = _merge_candidates(candidate_sets, config)
+    open_set = _build_open_set_pool(runtime, config, fine_grained, merged.merge_mode)
+    shortlist = _select_review_shortlist(
+        runtime, config, observation, candidate_sets, merged, fine_grained, geo_filter
+    )
+    routed = _route_scene_and_fuse_prototype(runtime, encoding, detection, shortlist, prototype)
+    return _assemble_local_result(
+        image_path, runtime, region, config, extra_frames, started, detection, encoding, fusion,
+        fine_grained, candidate_sets, merged, open_set, shortlist, routed, prototype,
+    )
 
 
 def assert_same_event_frames(image_path, extra_frames):
@@ -1762,6 +2189,38 @@ def _limit_event_frames(selected, frame_focus, reason):
     return sorted([primary, *others[:1]])
 
 
+def _event_vlm_inputs(config, image_path, extra_frames, frame_gate, local_result):
+    """Load the gated event frames and their close-ups for the VLM.
+
+    Returns ``(None, [])`` when the event is not sent frame by frame. Each
+    caller maps that to its own argument shape; no decision is made here.
+    """
+    if not (
+        config.get("multiFrame", {}).get("sendAllFramesToVlm", False)
+        and extra_frames
+        and frame_gate.get("indexes")
+    ):
+        return None, []
+    from PIL import Image, ImageOps
+
+    paths = [image_path, *[p for p in extra_frames if p is not None]]
+    if not 1 <= len(paths) <= 3 or len({str(Path(p).resolve()) for p in paths}) != len(paths):
+        raise ValueError("Event VLM input requires 1-3 distinct frame paths")
+    selected = _limit_event_frames(
+        [index for index in frame_gate["indexes"] if index < len(paths)],
+        (local_result.get("frameFocus") or []),
+        frame_gate.get("reason"),
+    )
+    frame_focus = (local_result.get("frameFocus") or [])
+    images = []
+    for index in selected:
+        with Image.open(paths[index]) as raw:
+            images.append(ImageOps.exif_transpose(raw).convert("RGB"))
+    selected_metas = [frame_focus[index] for index in selected]
+    crops = _event_frame_crops(images, {"frameFocus": selected_metas})
+    return images, crops
+
+
 def prepare_local(image_path, runtime, region=None, use_crop=True,
                   extra_frames=(), observation=None, frame_detections=None):
     """Run the local BioCLIP chain only. The returned object is handed to
@@ -1783,29 +2242,9 @@ def prepare_local(image_path, runtime, region=None, use_crop=True,
         original, focus = None, None
     frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
     local_result["frameGate"] = frame_gate
-    event_images = None
-    event_focus_crops = []
-    if (
-        config.get("multiFrame", {}).get("sendAllFramesToVlm", False)
-        and extra_frames
-        and frame_gate.get("indexes")
-    ):
-        from PIL import Image, ImageOps
-        paths = [image_path, *[p for p in extra_frames if p is not None]]
-        if not 1 <= len(paths) <= 3 or len({str(Path(p).resolve()) for p in paths}) != len(paths):
-            raise ValueError("Event VLM input requires 1-3 distinct frame paths")
-        selected = _limit_event_frames(
-            [index for index in frame_gate["indexes"] if index < len(paths)],
-            (local_result.get("frameFocus") or []),
-            frame_gate.get("reason"),
-        )
-        frame_focus = (local_result.get("frameFocus") or [])
-        event_images = []
-        for index in selected:
-            with Image.open(paths[index]) as raw:
-                event_images.append(ImageOps.exif_transpose(raw).convert("RGB"))
-        selected_metas = [frame_focus[index] for index in selected]
-        event_focus_crops = _event_frame_crops(event_images, {"frameFocus": selected_metas})
+    event_images, event_focus_crops = _event_vlm_inputs(
+        config, image_path, extra_frames, frame_gate, local_result
+    )
     return {
         "localResult": local_result,
         "original": original,
@@ -2250,28 +2689,11 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
         })
         return output
     event_kwargs = {}
-    if (
-        config.get("multiFrame", {}).get("sendAllFramesToVlm", False)
-        and extra_frames
-        and frame_gate.get("indexes")
-    ):
-        from PIL import Image, ImageOps
-        paths = [image_path, *[p for p in extra_frames if p is not None]]
-        if not 1 <= len(paths) <= 3 or len({str(Path(p).resolve()) for p in paths}) != len(paths):
-            raise ValueError("Event VLM input requires 1-3 distinct frame paths")
-        selected = _limit_event_frames(
-            [index for index in frame_gate["indexes"] if index < len(paths)],
-            (local_result.get("frameFocus") or []),
-            frame_gate.get("reason"),
-        )
-        frame_focus = (local_result.get("frameFocus") or [])
-        images = []
-        for index in selected:
-            with Image.open(paths[index]) as raw:
-                images.append(ImageOps.exif_transpose(raw).convert("RGB"))
+    images, crops = _event_vlm_inputs(
+        config, image_path, extra_frames, frame_gate, local_result
+    )
+    if images:
         event_kwargs["event_images"] = images
-        selected_metas = [frame_focus[index] for index in selected]
-        crops = _event_frame_crops(images, {"frameFocus": selected_metas})
         if crops:
             event_kwargs["event_focus_crops"] = crops
     needs_review = local_result["risk"]["needsReview"]
@@ -2334,6 +2756,604 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
     return output
 
 
+# ---------------------------------------------------------------------------
+# 中间结果的中文呈现
+#
+# 只用于落库记录和返回给人看的对外副本。代码内部、发给大模型的提示词、
+# 缓存键、过滤规则用的仍然是英文对象，这里的转换不回写任何判定逻辑。
+# 英文键/取值 → 中文是一张固定对照表：同一个英文永远对应同一句中文；
+# 表里没有的取值写成“未收录：xxx”，方便逐条补表，不会悄悄漏掉。
+
+# 键名对照
+INTERMEDIATE_KEYS_ZH = {
+    # —— 顶层与 output["meta"]
+    "meta": "元信息",
+    "local": "本地识别中间结果",
+    "doubao": "大模型复核记录",
+    "decisionSource": "决策来源",
+    "presenceStatus": "鸟类出现状态",
+    "reviewMode": "复核模式",
+    "reviewTrigger": "复核触发方式",
+    "enabled": "是否启用",
+    "applied": "是否生效",
+    "mode": "模式",
+    "frameGate": "逐帧检测门禁",
+    "status": "状态",
+    "reason": "原因",
+    "error": "错误信息",
+    "errorType": "错误类型",
+    "latencyMs": "耗时（毫秒）",
+    # —— 本地识别结果
+    "image": "图片路径",
+    "qualityScore": "画质分",
+    "localQualityScore": "大模型评定的画质分",
+    "sceneRouter": "场景判定",
+    "sceneRoute": "场景判定",
+    "provisionalCandidate": "初步候选",
+    "selectedCandidate": "最终选定的候选",
+    "candidateDisposition": "候选的用途",
+    "birdFocus": "鸟在主帧中的位置",
+    "frameFocus": "各帧的检测情况",
+    "frameFusion": "多帧融合",
+    "experimentalClassifierHead": "闭集分类头（仅作对照）",
+    "globalBioCLIP": "物种候选检索",
+    "imagePrototypeRetrieval": "相似实拍图库检索",
+    "singleImageFineGrained": "局部细节再看一遍",
+    "region": "地区设置",
+    "pipelineConfig": "流程配置",
+    "location": "位置信息",
+    "geographicPrior": "地理先验",
+    "candidateTraits": "候选物种的特征",
+    "risk": "把握程度评估",
+    # —— 场景判定
+    "route": "判定结果",
+    "birdDetected": "是否检测到鸟",
+    "birdScore": "鸟类语义得分",
+    "squirrelScore": "松鼠语义得分",
+    "intruderScore": "其它动物语义得分",
+    "intruderCategory": "最像的其它动物",
+    "intruderScores": "各类其它动物语义得分",
+    "birdAdvantage": "鸟类领先幅度",
+    "birdDetectionScore": "鸟类检测得分",
+    "thresholds": "判定阈值",
+    "squirrelMargin": "其它动物领先多少才算数",
+    "strongBirdDetection": "判定有鸟的检测得分线",
+    "weakBirdDetection": "弱检测的得分下限",
+    "minimumFrameScore": "单帧送复核的最低检测得分",
+    "intruderMinimumScore": "其它动物语义得分的最低要求",
+    "intruderMargin": "其它动物需领先鸟类的幅度",
+    "squirrelHint": "是否提示疑似松鼠",
+    "intruderHint": "是否提示疑似其它动物",
+    "indexes": "送复核的帧序号",
+    "scores": "各帧检测得分",
+    # —— 鸟的位置（主帧与各帧通用）
+    "modelAvailable": "检测模型是否可用",
+    "source": "来源",
+    "passes": "检测次数",
+    "score": "得分",
+    "box": "位置框",
+    "boxNorm": "归一化位置框（0 到 1）",
+    "birdOccupancy": "鸟占画面的比例",
+    "focusUsed": "是否使用了聚焦裁剪",
+    "focusReason": "是否裁剪的原因",
+    "birdCount": "鸟的数量",
+    "multipleBirds": "是否有多只鸟",
+    "imageWidth": "图片宽度",
+    "imageHeight": "图片高度",
+    "clippedEdges": "鸟贴着画面边缘的边数",
+    "focusBox": "聚焦裁剪的区域",
+    "focusWeight": "聚焦图的权重",
+    "viewConsistency": "原图与聚焦图的结论是否一致",
+    "originalTop1": "原图的第一名",
+    "focusTop1": "聚焦图的第一名",
+    # —— 候选行通用
+    "rank": "排名",
+    "scientificName": "学名",
+    "commonName": "英文俗名",
+    "stableId": "物种编号",
+    "genus": "属",
+    "family": "科",
+    "familyEnglishName": "科的英文名",
+    "order": "目",
+    "modelScientificName": "模型使用的学名",
+    "taxonomyMatchMethod": "物种对齐方式",
+    "candidateSource": "候选来源",
+    "scoreSpace": "分数的计算方式",
+    "similarity": "相似度",
+    "regionBonus": "地区加分",
+    "geographicBonus": "地理加分",
+    "adjustedSimilarity": "加分后的相似度",
+    "relativeProbability": "相对概率",
+    "classifierHeadChangedGlobalTop1": "分类头是否改变了第一名",
+    "prototypeRank": "实拍图库中的排名",
+    "prototypeSimilarity": "与实拍图的相似度",
+    "prototypeSupportCount": "支持该物种的实拍图数量",
+    "prototypeTop1Similarity": "最相似实拍图的相似度",
+    # —— 物种候选检索
+    "scope": "范围",
+    "taxonomyVersion": "分类版本",
+    "rawTop5": "原始相似度前 5 名",
+    "regionAdjustedTop5": "地区加分后的前 5 名",
+    "originalRawTop5": "仅原图：原始相似度前 5 名",
+    "originalTop5": "仅原图：地区加分后的前 5 名",
+    "focusRawTop5": "仅聚焦图：原始相似度前 5 名",
+    "focusTop5": "仅聚焦图：地区加分后的前 5 名",
+    "supplementalScope": "补充候选的范围",
+    "primaryRawTop5": "主候选库：原始相似度前 5 名",
+    "primaryRegionAdjustedTop5": "主候选库：地区加分后的前 5 名",
+    "supplementalRawTop5": "补充候选库：原始相似度前 5 名",
+    "supplementalRegionAdjustedTop5": "补充候选库：地区加分后的前 5 名",
+    "reviewCandidates": "送给大模型复核的候选",
+    "reviewTop5": "复核候选（最多 5 个）",
+    "reviewTop3": "复核候选（最多 3 个）",
+    "openSetCandidatePool": "开放集候选池",
+    "supplementalCoverage": "补充候选的参与情况",
+    "conflict": "是否与主候选跨科竞争",
+    "gateStatus": "门控状态",
+    "autoRoutingEnabled": "是否自动分流",
+    "primaryTop1Similarity": "主候选第一名的相似度",
+    "primaryExtrapolatedNextRankFloor": "主候选下一名的预估相似度",
+    "supplementalConflictFloor": "补充候选要超过的相似度线",
+    "primaryMeanRankStep": "主候选相邻名次的平均差距",
+    "supplementalTop1Similarity": "补充候选第一名的相似度",
+    "primaryTop1Family": "主候选第一名所在的科",
+    "mergeMode": "合并方式",
+    # —— 闭集分类头
+    "decisionRole": "所起的作用",
+    "top5": "前 5 名候选（学名）",
+    "warning": "提示",
+    # —— 相似实拍图库检索
+    "available": "是否可用",
+    "queryView": "用哪张图去查",
+    "manifest": "图库清单文件",
+    "schemaVersion": "清单格式版本",
+    "speciesCount": "图库里的物种数",
+    "trainSampleCount": "图库里的图片数",
+    "birdPresenceGate": "以什么判定有鸟",
+    "topCandidates": "最相似的实拍候选",
+    "fusion": "并入复核候选的情况",
+    "birdPresent": "是否确认有鸟",
+    "requiresBirdPresence": "是否要求先确认有鸟",
+    "calibrationStatus": "校准状态",
+    "deploymentStatus": "上线状态",
+    "allowedStableIds": "允许并入的物种编号",
+    "prototypeMargin": "实拍图相似度的领先幅度",
+    "prototypeTop1InTextCandidates": "实拍图第一名是否已在候选中",
+    "prototypeTop1StableId": "实拍图第一名的物种编号",
+    "textTop1StableId": "物种检索第一名的物种编号",
+    "top1Agreement": "两个来源的第一名是否一致",
+    # —— 局部细节再看一遍
+    "triggerMode": "何时触发",
+    "cropFraction": "裁剪比例",
+    "minimumSide": "最小边长",
+    "detailWeight": "细节视图的权重",
+    "topViews": "采用前几个细节视图",
+    "active": "是否实际生效",
+    "triggerReason": "触发原因",
+    "detailViews": "细节视图",
+    "name": "名称",
+    # —— 地区、流程配置、位置
+    "code": "地区代码",
+    "maxBonus": "最大加分",
+    "version": "版本",
+    "path": "配置文件路径",
+    "reviewMinimumSupportingFeatures": "复核要求的最少支持特征数",
+    "reviewForceCandidate": "强制复核时必须选一个候选",
+    "reviewForceAllowsUnknown": "强制复核时允许回答不确定",
+    "reviewMaxCandidates": "复核候选的数量上限",
+    "reviewTimeoutSeconds": "复核超时时间（秒）",
+    "identificationCards": "物种识别卡",
+    "knowledgeGraph": "知识图谱",
+    "openSetEscape": "允许提出候选之外的物种",
+    "crs": "坐标系",
+    "assetSha256": "分布数据文件的校验值",
+    "license": "数据许可",
+    "injectedStableIds": "已并入的物种编号",
+    "latitude": "纬度",
+    "longitude": "经度",
+    # —— 地理先验
+    "cellId": "分布网格编号",
+    "observationMonth": "观测月份",
+    "supportedSpeciesCount": "当地有分布记录的物种数",
+    "seasonalApplied": "是否按季节加权",
+    "hardFiltering": "是否做了硬过滤",
+    "missingRecordPolicy": "缺少分布记录时的处理",
+    "raritySupported": "是否支持判断稀有程度",
+    "retrievalScope": "加分作用的候选范围",
+    "visualScoresUnchanged": "视觉相似度是否保持不变",
+    "filterMode": "过滤方式",
+    "filter": "硬过滤情况",
+    "poolSpecies": "当地物种池的物种数",
+    "minPoolSpecies": "启用硬过滤所需的最少物种数",
+    "maskedSpecies": "被屏蔽的物种数",
+    "allowedInRegistry": "候选库中保留的物种数",
+    "traitText": "特征描述",
+    # —— 把握程度评估
+    "needsReview": "是否需要大模型复核",
+    "blockingReasons": "不能直接下结论的原因",
+    "auxiliarySignals": "仅供参考的信号",
+    "metrics": "关键指标",
+    "candidateMargin": "前两名候选的相似度差距",
+    "marginThreshold": "差距达到多少才算有把握",
+    "detectionScore": "检测得分",
+    "policyVersion": "策略版本",
+    "calibration": "校准依据",
+    "selectedPrecision": "实测的选定准确率",
+    "targetPrecision": "目标准确率",
+    "note": "说明",
+    # —— 大模型复核记录
+    "review": "复核结论",
+    "decision": "结论",
+    "candidateRank": "选中的候选排名",
+    "confidence": "把握程度",
+    "candidateBioCLIPRank": "候选在物种检索中的排名",
+    "observedFeatures": "看到的特征",
+    "notes": "备注",
+    "animalType": "动物类型",
+    "primaryFrameIndex": "作为依据的帧序号",
+    "environment": "个体来源",
+    "visualConsensusGuard": "与本地视觉证据的一致性检查",
+    "approved": "是否通过",
+    "eligible": "是否符合条件",
+    "proposals": "提出的候选之外的物种",
+    "acceptedCandidates": "采纳的候选之外的物种",
+    "selectedStableId": "选定物种的编号",
+    "originalSelectedStableId": "原本选定物种的编号",
+    "evidenceCandidateStableId": "作为依据的物种编号",
+    "originalDecision": "原本的结论",
+    "originalCandidateRank": "原本选中的候选排名",
+    "usage": "token 用量",
+    "prompt_tokens": "提示词消耗的 token 数",
+    "completion_tokens": "回答消耗的 token 数",
+    "total_tokens": "总共消耗的 token 数",
+    "input_tokens": "输入消耗的 token 数",
+    "output_tokens": "输出消耗的 token 数",
+    "input_tokens_details": "输入 token 明细",
+    "output_tokens_details": "输出 token 明细",
+    "prompt_tokens_details": "提示词 token 明细",
+    "cached_tokens": "命中缓存的 token 数",
+    "reasoning_tokens": "推理消耗的 token 数",
+    "clausesKept": "采用的特征描述",
+    "clausesDroppedOffPool": "因不在候选池内而舍弃的特征描述",
+    "slotsOmittedOffPool": "因不在候选池内而省略的特征",
+    "structuredSlots": "分项特征",
+    "fieldOrder": "特征顺序",
+    "count": "数量",
+    "frames": "帧数",
+    "rule": "规则",
+    "provisionalSpecies": "初步候选的物种",
+    "riskReasons": "不能直接下结论的原因",
+    "scene": "场景判定",
+    "threshold": "阈值",
+    "supplementalTop1Family": "补充候选第一名所在的科",
+    # —— 允许提出候选之外的物种（配置项）
+    "confirmationMode": "确认方式",
+    "maximumBioCLIPRank": "候选池取到第几名",
+    "singlePassMaximumInjectedCandidates": "一次调用最多并入几个候选",
+    "allowConfidentProposal": "大模型很有把握时是否直接采纳",
+    "allowUnreviewedSourceExcerpts": "是否允许引用未经确认的资料",
+    "proposalMinimumVisibleFeatures": "提出新物种至少要看到几个特征",
+    "proposalMinimumQuality": "提出新物种要求的最低画质分",
+    "proposalMinimumConfidence": "提出新物种要求的最低把握",
+    "proposalOverrideCandidate": "是否允许新物种取代原有候选",
+    "proposalOverrideMinEvidence": "取代原有候选至少需要几个支持特征",
+    "proposalGeoBypassMinEvidence": "绕过地理限制至少需要几个支持特征",
+    "proposalMaximumBioCLIPRank": "新物种在物种检索中最靠后的名次",
+    "prototypeMaximumRank": "实拍图候选最靠后的名次",
+    "prototypeMinimumSimilarity": "实拍图候选的最低相似度",
+    "extraFrames": "其它帧的路径",
+}
+
+# 取值对照（枚举值，全局唯一）
+INTERMEDIATE_VALUES_ZH = {
+    # —— 决策来源
+    "local_direct": "本地直接下结论",
+    "local_risk_refusal": "本地把握不足，且没有启用复核",
+    "local_detection_gate_no_bird": "各帧都没检测到鸟，直接判定无鸟",
+    "local_only": "只做了本地识别（服务未启用大模型）",
+    "doubao_forced_review": "大模型强制复核后的结论",
+    "doubao_risk_review": "大模型因本地把握不足而复核后的结论",
+    "doubao_open_set_escape_review": "大模型复核后认可了候选之外的物种",
+    "visual_consensus_guard_after_forced_review": "强制复核的结论与本地视觉证据冲突，已改为不确定",
+    "visual_consensus_guard_after_risk_review": "复核的结论与本地视觉证据冲突，已改为不确定",
+    "uncertain_after_forced_review_failure": "强制复核调用失败，结论不确定",
+    "uncertain_after_risk_review_failure": "复核调用失败，结论不确定",
+    # —— 鸟类出现状态
+    "bird_confirmed": "已确认有鸟",
+    "non_bird_confirmed": "已确认不是鸟",
+    "bird_hint_unconfirmed": "像是有鸟，但没能确认",
+    "non_bird_hint_unconfirmed": "像是其它动物，但没能确认",
+    # —— 复核
+    "auto": "本地把握不足时才复核",
+    "on": "开启",
+    "off": "关闭",
+    "live": "生效",
+    "forced": "强制复核",
+    "risk": "因本地把握不足而复核",
+    "local_policy_passed": "本地判定通过，无需复核",
+    "review_disabled": "复核未启用",
+    "api_failure": "大模型接口调用失败",
+    "vlm_open_set_proposal_bioclip_validated": "大模型提出的候选之外物种通过了物种检索校验",
+    # —— 大模型状态
+    "ok": "成功",
+    "skipped": "已跳过",
+    "error": "出错",
+    "applied": "已生效",
+    "empty": "没有内容",
+    "not_applicable": "不适用",
+    # —— 大模型复核结论
+    "candidate": "认可某个候选",
+    "reject_all": "候选都不对",
+    "no_bird": "画面里没有鸟",
+    "thief": "是偷吃的其它动物",
+    "genus": "只能确定到属",
+    "family": "只能确定到科",
+    "species": "能确定到种",
+    "domestic": "家养或放生的个体",
+    "unknown": "未知",
+    # —— 逐帧检测门禁
+    "bird_frames": "有检测到鸟的帧，只把这些帧送复核",
+    "no_bird_frames": "所有帧都没检测到鸟",
+    "intruder_passthrough": "疑似有偷吃的其它动物，所有帧都送复核",
+    "squirrel_passthrough": "疑似松鼠，所有帧都送复核",
+    "disabled": "未启用",
+    # —— 场景判定
+    "bird": "鸟",
+    "non_bird": "非鸟",
+    "uncertain": "不确定",
+    "strong_bird_detection": "鸟类检测得分高，判定是鸟",
+    "bird_detection_and_semantic_support": "有鸟类检测得分且语义支持，判定是鸟",
+    "insufficient_bird_evidence": "鸟的证据不足，无法确定",
+    "strong_squirrel_semantic_evidence": "松鼠的语义证据强，判定不是鸟",
+    "strong_snake_semantic_evidence": "蛇的语义证据强，判定不是鸟",
+    "strong_rat_semantic_evidence": "鼠的语义证据强，判定不是鸟",
+    "strong_raccoon_semantic_evidence": "浣熊的语义证据强，判定不是鸟",
+    "strong_opossum_semantic_evidence": "负鼠的语义证据强，判定不是鸟",
+    "weak_squirrel_semantic_evidence": "松鼠的语义证据偏强，无法确定",
+    "weak_snake_semantic_evidence": "蛇的语义证据偏强，无法确定",
+    "weak_rat_semantic_evidence": "鼠的语义证据偏强，无法确定",
+    "weak_raccoon_semantic_evidence": "浣熊的语义证据偏强，无法确定",
+    "weak_opossum_semantic_evidence": "负鼠的语义证据偏强，无法确定",
+    "squirrel": "松鼠",
+    "snake": "蛇",
+    "rat": "鼠",
+    "raccoon": "浣熊",
+    "opossum": "负鼠",
+    # —— 检测与聚焦裁剪
+    "full": "整张图检测",
+    "zoom_tiles": "分块放大后检测",
+    "none": "没有检测到",
+    "model_unavailable": "检测模型没有加载",
+    "bird_not_detected": "没有检测到鸟，不裁剪",
+    "small_or_distant_bird": "鸟较小或较远，已裁剪聚焦",
+    "bird_already_large_or_clipped": "鸟已经够大或被画面边缘截断，不裁剪",
+    "disabled_by_option": "按参数关闭了聚焦裁剪",
+    # —— 原图与聚焦图是否一致
+    "agree": "一致",
+    "conflict": "冲突",
+    "single_view": "只有一张图可比",
+    # —— 候选的用途
+    "pending_risk_assessment": "等待把握程度评估",
+    "diagnostic_only": "仅供查看，不参与结论",
+    "eligible_for_local_decision": "可以用来直接下结论",
+    "detection_gate_no_bird": "各帧都没检测到鸟",
+    # —— 把握程度评估
+    "scene_uncertain": "场景无法确定是不是鸟",
+    "scene_non_bird": "场景判定不是鸟",
+    "scene_bird": "场景判定是鸟",
+    "target_not_detected": "没有检测到鸟",
+    "detection_unreliable": "检测得分太低，不可靠",
+    "bird_incomplete_or_clipped": "鸟不完整或被画面边缘截断",
+    "original_focus_conflict": "原图与聚焦图的结论不一致",
+    "taxonomy_coverage_cross_family_conflict": "主候选与补充候选分属不同的科且分数接近",
+    "margin_threshold_not_calibrated": "候选差距的阈值还没有校准",
+    "candidate_margin_below_calibrated_threshold": "前两名候选的差距不够大",
+    "top3_cross_family": "前三名候选分属不同的科",
+    "bird_large_in_frame": "鸟在画面中占比较大",
+    "margin_threshold_from_20261121_batch": "候选差距阈值来自 11 月 21 日批次的校准",
+    # —— 候选来源、分数计算方式、物种对齐方式
+    "tree_of_life_precomputed": "主候选库（预先算好）",
+    "avilist_supplemental_text": "补充候选库（AviList 补充物种）",
+    "image_prototype_gallery": "实拍图库",
+    "bioclip_prompt_ensemble_cosine": "文本向量余弦相似度",
+    "bioclip25_image_image_cosine": "与实拍图的余弦相似度",
+    "bioclip25_image_image_cosine_top2_mean": "与最相似两张实拍图的余弦相似度平均值",
+    "scientific_name": "按学名对齐",
+    "unique_common_name": "按唯一的俗名对齐",
+    "avilist_missing_text_prompt_ensemble": "AviList 缺失条目（多条文本提示汇总）",
+    "image_prototype_stable_id": "按实拍图库的物种编号对齐",
+    # —— 所起的作用
+    "baseline_only": "只作对照，不参与结论",
+    "review_candidate_expansion": "用来补充复核候选",
+    # —— 合并方式 / 多帧融合方式 / 各类模式
+    "legacy_conflict_gate": "主候选优先，跨科竞争时带上补充候选",
+    "unified_score_topk": "主候选与补充候选按分数统一排序",
+    "embedding_max": "各帧向量逐维取最大值",
+    "score_mean": "各帧相似度取平均",
+    "primary_frame": "只用主帧",
+    "rerank": "用细节视图重新排序",
+    "shadow": "只记录结果，不参与判定",
+    "always": "总是生成",
+    "view_conflict": "原图与聚焦图的第一名不同",
+    "view_agreement": "原图与聚焦图的第一名相同",
+    "focus_unavailable": "没有可用的聚焦图",
+    "view_agreement_skipped": "原图与聚焦图结论一致，未触发",
+    "detail_views_reranked_candidates": "细节视图参与了候选排序",
+    "shadow_mode": "细节视图已生成，仅作记录",
+    "focus_unavailable_or_too_small": "没有聚焦图，或鸟太小无法生成细节视图",
+    # —— 相似实拍图库
+    "loaded": "图库已加载",
+    "not_configured": "没有配置图库",
+    "gallery_missing": "图库文件缺失",
+    "prototype_unavailable": "实拍图库不可用",
+    "combined": "原图与聚焦图融合后的图",
+    "original": "原图",
+    "candidate_injection": "可以把实拍候选并入复核候选",
+    "candidate_recall_only": "实拍候选只用于补充参考",
+    "scene_router": "以场景判定来确认有鸟",
+    "detector": "以检测得分来确认有鸟",
+    "not_non_bird": "只要没判定为非鸟，就当作有鸟",
+    "global_bioclip_top1": "取物种检索相似度最高的候选",
+    "region_soft_adjusted_top1": "取地区加分后相似度最高的候选",
+    "experimental_candidate_injection": "实验性：把实拍候选并入复核候选",
+    "calibrated_prototype_candidate_injected": "已并入通过校准的实拍候选",
+    "experimental_prototype_candidate_injected": "已并入实验性的实拍候选",
+    "bird_presence_not_confirmed": "没有确认画面里有鸟",
+    "prototype_similarity_below_threshold": "与实拍图的相似度低于要求",
+    "prototype_margin_below_threshold": "实拍候选的领先幅度低于要求",
+    "prototype_already_in_text_candidates": "实拍候选已经在物种检索候选里",
+    "prototype_not_allowlisted": "实拍候选不在允许并入的名单里",
+    "injection_disabled": "没有启用并入",
+    "calibration_not_approved": "校准结果没有批准",
+    "thresholds_not_calibrated": "阈值还没有校准",
+    "allowlist_empty": "允许并入的名单是空的",
+    "not_calibrated": "还没有校准",
+    "approved": "已批准",
+    "production_approved": "已批准上线",
+    "experimental_not_runtime_approved": "实验性，未批准上线",
+    # —— 地理先验
+    "missing_or_invalid_wgs84_location": "没有提供有效的经纬度",
+    "support_available": "有当地的物种分布数据可用",
+    "no_applicable_support": "当地没有可用的物种分布数据",
+    "outside_coverage": "地点不在物种分布数据的覆盖范围内",
+    "pool_too_small": "当地物种太少，不做限制",
+    "ambiguous_cell_coverage": "地点落在多个分布网格上，无法确定",
+    "distribution_asset_not_configured": "没有配置物种分布数据",
+    "invalid_or_unavailable_asset": "物种分布数据不可用",
+    "hard_filter": "硬过滤（屏蔽当地没有的物种）",
+    "review_retrieval_soft_support": "只给复核候选加地理加分",
+    "global_candidates": "全部候选",
+    "review_shortlist_only": "只对复核候选生效",
+    "neutral": "不做额外处理",
+    "conservative_unvalidated": "保守策略（尚未验证）",
+    "unified_unvalidated": "统一排序策略（尚未验证）",
+    "hard": "硬过滤",
+    "soft": "加分",
+    # —— 与本地视觉证据的一致性检查
+    "review_matches_visual_consensus": "大模型结论与本地视觉证据一致",
+    "review_not_species_candidate": "大模型没有给出可用的物种",
+    "original_focus_not_in_consensus": "原图与聚焦图的结论不一致，不做检查",
+    "insufficient_visual_votes": "本地视觉证据不足，不做检查",
+    "prototype_support_too_small": "支持该物种的实拍图太少",
+    "text_prototype_disagree": "物种检索与实拍图库的结论不一致",
+    "vlm_species_conflicted_with_visual_consensus": "大模型给出的物种与本地视觉证据冲突",
+    "visual_branch_unavailable": "本地视觉证据不可用",
+    "validated_open_set_escape": "大模型认可候选之外的物种，不受本地证据限制",
+    # —— 物种识别卡 / 知识图谱
+    "scene_only": "只看画面",
+    "human_approved_identification_cards": "使用人工确认的物种识别卡",
+    "human_approved_visual_comparison": "使用人工确认的视觉对比",
+    "human_approved_graph_neighbor": "使用人工确认的相近物种",
+    "human_approved_runtime_override": "使用人工确认的运行时设定",
+    "reference_only_top5_closed_shortlist": "只参考前 5 名候选",
+    "auto_source_excerpt": "自动引用资料片段",
+    "card_pack_unavailable": "物种识别卡资料不可用",
+    "complete_candidate_coverage": "候选都有识别卡",
+    "partial_candidate_coverage": "部分候选有识别卡",
+    "incomplete_candidate_coverage": "候选大多没有识别卡",
+    "unreviewed_source_excerpts_not_allowed": "不允许引用未经确认的资料",
+    "approved_one_hop": "使用一步关联的相近物种",
+    "no_matching_approved_edges": "没有可用的相近物种关系",
+    "edges_file_missing": "相近物种关系文件缺失",
+    "invalid_edges_file": "相近物种关系文件无效",
+    "not_recorded": "没有记录",
+    # —— 输出过滤规则
+    "no_bird_result": "结果是“无鸟”",
+    "low_confidence_unknown": "结果不确定且把握低",
+    "low_confidence_species": "物种结果的把握低于要求",
+    "person_present": "画面里有人",
+    "non_bird_name": "给出的名称不是鸟类",
+    "high_confidence_genus": "只能确定到属",
+    "thief_without_animal_flag": "判为偷吃的动物，但没有标记出现动物",
+    # —— 其它
+    "single_pass_shortlist": "一次调用内完成确认",
+    "device": "设备上报",
+    "GLOBAL": "不限定地区",
+}
+
+# 这些键的值本身不是枚举（物种名、编号、路径、自由文本），原样保留
+INTERMEDIATE_PASSTHROUGH_KEYS = {
+    "scientificName", "commonName", "modelScientificName", "genus", "family",
+    "familyEnglishName", "order", "stableId", "traitText", "image", "path",
+    "extraFrames", "manifest", "code", "scope", "supplementalScope", "version",
+    "taxonomyVersion", "policyVersion", "schemaVersion", "cellId", "error",
+    "notes", "note", "warning", "name", "clausesKept", "clausesDroppedOffPool",
+    "observedFeatures", "proposals", "acceptedCandidates", "crs", "model", "id",
+    "prefixHash", "cacheKey", "requestId", "promptMode", "top5",
+    "primaryTop1Family", "supplementalTop1Family", "assetSha256", "license",
+    "injectedStableIds",
+}
+
+# 同一个键在不同位置含义不同：这里按"上级键 + 键"指定，优先于上面的单键对照
+INTERMEDIATE_NESTED_KEYS_ZH = {
+    ("geographicPrior", "source"): "数据来源",  # 自由文本；检测元数据里的 source 才是枚举
+}
+INTERMEDIATE_NESTED_PASSTHROUGH_KEYS = {("geographicPrior", "source")}
+
+# 耗时与时间戳不写入中文呈现
+INTERMEDIATE_OMITTED_KEYS = {
+    "capturedAt", "observedAt", "receivedAt", "finishedAt", "updatedAt",
+    "createdAt", "startedAt", "timestamp",
+}
+
+# 最终大模型返回结果原样返回，不做转换
+INTERMEDIATE_SKIPPED_KEYS = {"report"}
+
+
+def intermediate_in_chinese(value, key=None, parent=None):
+    """把一份中间结果转成固定中文，返回新的字典/列表，不修改传入对象。
+
+    ``key`` 是当前值所属的键，``parent`` 是上一级的键：枚举类取值按对照表
+    翻译，表里没有的写成“未收录：xxx”；数值、物种名等原样保留。耗时和
+    时间戳直接去掉。
+    """
+    if isinstance(value, dict):
+        result = {}
+        for item_key, item in value.items():
+            if item_key in INTERMEDIATE_SKIPPED_KEYS or item_key in INTERMEDIATE_OMITTED_KEYS:
+                continue
+            if "latency" in item_key.lower():
+                continue
+            if (key, item_key) in INTERMEDIATE_NESTED_KEYS_ZH:
+                label = INTERMEDIATE_NESTED_KEYS_ZH[(key, item_key)]
+            elif item_key in INTERMEDIATE_KEYS_ZH:
+                label = INTERMEDIATE_KEYS_ZH[item_key]
+            elif isinstance(item_key, str) and item_key.startswith("avibase-"):
+                label = item_key  # 以物种编号为键的字典，键原样保留
+            elif item_key in INTERMEDIATE_VALUES_ZH:
+                label = INTERMEDIATE_VALUES_ZH[item_key]  # 以类别名为键，如 intruderScores
+            else:
+                label = f"未收录：{item_key}"
+            result[label] = intermediate_in_chinese(item, item_key, key)
+        return result
+    if isinstance(value, list):
+        return [intermediate_in_chinese(item, key, parent) for item in value]
+    if isinstance(value, str):
+        if (
+            key in INTERMEDIATE_PASSTHROUGH_KEYS
+            or (parent, key) in INTERMEDIATE_NESTED_PASSTHROUGH_KEYS
+            or value == ""
+            or value.startswith("avibase-")
+        ):
+            return value  # 物种编号原样保留
+        return INTERMEDIATE_VALUES_ZH.get(value, f"未收录：{value}")
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if value is None:
+        return "无"
+    return value
+
+
+def with_chinese_intermediate(payload, block):
+    """返回 ``payload`` 的对外副本：原字段原样保留，另附一份中文呈现。
+
+    ``block`` 为空时原样返回 ``payload``，保证旧行为不受影响。
+    """
+    if not block:
+        return payload
+    return {**payload, "中间结果": block}
+
+
 def print_output(output):
     meta = output["meta"]
     print(
@@ -2352,7 +3372,8 @@ def append_record(path, output):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(output, ensure_ascii=False) + "\n")
+        record = with_chinese_intermediate(output, intermediate_in_chinese(output.get("meta")))
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def main():
