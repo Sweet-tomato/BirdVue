@@ -69,6 +69,14 @@ NMS_THRESHOLD = 0.45
 FOCUS_MAX_OCCUPANCY = 0.35
 FOCUS_CONTEXT_FACTOR = 2.0
 ZOOM_LEVELS = ((0.55, 0.20), (0.34, 0.20))
+FOCUS_MID_SCORE_THRESHOLD = 0.15
+DEFAULT_FOCUS_POLICY = {
+    "enabled": False,
+    "multipleBirdsUseFocusOnly": False,
+    "highScoreFocusWeight": 0.65,
+    "midScoreFocusWeight": 0.45,
+    "lowScoreFocusWeight": 0.25,
+}
 ROUTER_SQUIRREL_MARGIN = 0.06
 ROUTER_SQUIRREL_SCORE = 0.50
 ROUTER_WEAK_BIRD_DETECTION = 0.10
@@ -206,8 +214,37 @@ def resolve_model_weights(config, manifest=None, manifest_path=None):
     return weights_path, architecture
 
 
+def resolve_crop_model_path(config):
+    """Resolve the YOLOX ONNX path from ``model.cropModelFile``.
+
+    Relative paths are relative to the pipeline config file. Missing config
+    falls back to the historical bundled tiny model path, so an old config
+    keeps working.
+    """
+    value = ((config or {}).get("model") or {}).get("cropModelFile")
+    if not value:
+        return CROP_MODEL_PATH
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    config_path = Path((config or {}).get("_path") or CONFIG_PATH)
+    return config_path.parent / path
+
+
+def resolve_detection_threshold(config):
+    """Read an optional model.detectionThreshold, defaulting to the historical 0.05."""
+    value = ((config or {}).get("model") or {}).get("detectionThreshold", DETECTION_THRESHOLD)
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        value = DETECTION_THRESHOLD
+    return max(0.01, min(0.99, value))
+
+
 def load_runtime(config_path=CONFIG_PATH):
     config = load_pipeline_config(config_path)
+    global DETECTION_THRESHOLD
+    DETECTION_THRESHOLD = resolve_detection_threshold(config)
     from bioclip25_runtime import validate_config_dependencies
     validate_config_dependencies(config)
     open_clip_python = (config.get("model") or {}).get("openClipPythonPath")
@@ -357,7 +394,8 @@ def load_runtime(config_path=CONFIG_PATH):
     model._supplemental_text = supplemental_text
     model._text_overrides = text_overrides
     model._text_geometry = {"removePrincipalComponents": removed_components}
-    focus_net = cv2.dnn.readNetFromONNX(np.fromfile(CROP_MODEL_PATH, dtype=np.uint8)) if CROP_MODEL_PATH.exists() else None
+    crop_model_path = resolve_crop_model_path(config)
+    focus_net = cv2.dnn.readNetFromONNX(np.fromfile(crop_model_path, dtype=np.uint8)) if crop_model_path.exists() else None
     logit_scale = float(head_data["logit_scale"]) if head_data else 1.0
     return torch, model, preprocess, head, logit_scale, classes, global_labels, common_names, global_text, focus_net
 
@@ -458,6 +496,45 @@ def primary_detection(candidates, width, height):
         return candidate["score"] + min(0.18, np.sqrt(box_area / frame_area) * 1.2)
 
     return max(candidates, key=priority, default=None)
+
+
+def resolve_focus_fusion(focus_meta, config=None):
+    """Return ``(focus_weight, focus_only)`` for BioCLIP view fusion.
+
+    ``focusPolicy.enabled`` defaults to false so deploying this code alone
+    preserves the pre-2026-12-20 behavior. When enabled, the detector's
+    ``multipleBirds`` flag is not trusted by default: the 2026-12-19 audit
+    found 34/36 flagged frames had fewer than two birds and 17/36 flagged
+    frames had an unusable focus crop. Crop-only fusion is therefore opt-in
+    via ``focusPolicy.multipleBirdsUseFocusOnly``.
+
+    When enabled, low/mid-score crops get lower weight because their box/crop
+    quality is much weaker; the original frame remains the primary view. Both
+    the switch and weights can be changed from config without a code rollback.
+    """
+    meta = focus_meta or {}
+    policy = (config or {}).get("focusPolicy") or {}
+    try:
+        score = float(meta.get("score") or 0.0)
+    except (TypeError, ValueError):
+        score = 0.0
+    if not bool(policy.get("enabled", False)):
+        if meta.get("multipleBirds"):
+            return 1.0, True
+        return (0.65 if score >= FULL_FRAME_ACCEPT else 0.55), False
+    if meta.get("multipleBirds") and bool(policy.get("multipleBirdsUseFocusOnly", False)):
+        return 1.0, True
+    if score >= FULL_FRAME_ACCEPT:
+        key = "highScoreFocusWeight"
+    elif score >= FOCUS_MID_SCORE_THRESHOLD:
+        key = "midScoreFocusWeight"
+    else:
+        key = "lowScoreFocusWeight"
+    try:
+        weight = float(policy.get(key, DEFAULT_FOCUS_POLICY[key]))
+    except (TypeError, ValueError):
+        weight = DEFAULT_FOCUS_POLICY[key]
+    return max(0.0, min(1.0, weight)), False
 
 
 def count_distinct_detections(candidates, threshold=DETECTION_THRESHOLD):
@@ -1103,13 +1180,14 @@ def encode_frame_embedding(image_path, torch, preprocess, model, focus_net,
     with _MODEL_SEMAPHORE, torch.inference_mode():
         features = torch.nn.functional.normalize(model.encode_image(tensor), dim=-1)
         if focus is not None:
-            if focus_meta.get("multipleBirds"):
-                # Two birds in the same frame: keep the primary crop only so the
-                # original image cannot mix both birds into one embedding.
+            _focus_weight, focus_only = resolve_focus_fusion(
+                focus_meta, getattr(model, "_pipeline_config", None) or {}
+            )
+            if focus_only:
+                # Opt-in only: multiple birds in one frame, primary crop only.
                 feature = features[1]
             else:
-                detection_score = float(focus_meta["score"] or 0)
-                focus_weight = 0.65 if detection_score >= FULL_FRAME_ACCEPT else 0.55
+                focus_weight = _focus_weight
                 feature = torch.nn.functional.normalize(
                     features[0] * (1 - focus_weight) + features[1] * focus_weight,
                     dim=-1,
@@ -1293,14 +1371,14 @@ def _encode_views(runtime, detection):
     )
     with _MODEL_SEMAPHORE, torch.inference_mode():
         view_features = torch.nn.functional.normalize(model.encode_image(tensor), dim=-1)
+        focus_weight, focus_only = resolve_focus_fusion(
+            focus_meta, getattr(model, "_pipeline_config", None) or {}
+        )
         if focus is not None:
-            if focus_meta.get("multipleBirds"):
-                # Multiple birds in one frame: use the primary crop only.
-                focus_weight = 1.0
+            if focus_only:
+                # Opt-in only: multiple birds in one frame, primary crop only.
                 fused_feature = view_features[1].unsqueeze(0)
             else:
-                detection_score = float(focus_meta["score"] or 0)
-                focus_weight = 0.65 if detection_score >= FULL_FRAME_ACCEPT else 0.55
                 fused_feature = torch.nn.functional.normalize(
                     view_features[0] * (1 - focus_weight) + view_features[1] * focus_weight,
                     dim=-1,

@@ -190,6 +190,14 @@
     "manifestFile": "../models/bioclip25/birds/text_overrides/common_birds_trait_v5.json",
     "note": "v5 Tier A/B/C/D text overrides; review traits only, retrieval geometry unchanged."
   },
+  "focusPolicy": {
+    "enabled": true,
+    "multipleBirdsUseFocusOnly": false,
+    "highScoreFocusWeight": 0.65,
+    "midScoreFocusWeight": 0.45,
+    "lowScoreFocusWeight": 0.25,
+    "note": "2026-12-20: based on the 184-frame stratified audit of 2026-12-19 production frames. The detector multipleBirds flag had 5.6% precision (2/36), so crop-only BioCLIP fusion is disabled when enabled=true; low/mid-score crops are down-weighted because their usable rates were 37.8%/54.8% versus 90.3% at score >= 0.35. Set enabled=false (or multipleBirdsUseFocusOnly=true and weights 0.65/0.55/0.55) to return to the pre-2026-12-20 behavior without a code rollback. End-to-end species accuracy has not yet been A/B validated."
+  },
   "frameGate": {
     "enabled": true,
     "minimumFrameScore": 0.05,
