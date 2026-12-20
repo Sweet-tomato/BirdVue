@@ -8,16 +8,13 @@ are the BirdNET/YAMNet models and the taxonomy file.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import os
 import shutil
-import socket
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 from contextlib import asynccontextmanager
@@ -35,7 +32,6 @@ sys.path.insert(0, str(SERVICE_ROOT / "pipeline"))
 import audio_cli  # noqa: E402
 from api._common import (  # noqa: E402
     authorize as _common_authorize,
-    assert_public_host as _common_assert_public_host,
     build_public_opener as _common_build_public_opener,
 )
 
@@ -66,15 +62,6 @@ def _setup_file_logging() -> None:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
-
-
-def _assert_public_host(url: str) -> None:
-    return _common_assert_public_host(url, 'audio')
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 AUDIO_MAGIC = (

@@ -80,13 +80,16 @@ class TrackedJob(dict):
         # dict.copy on a subclass returns a plain dict of the underlying items.
         return dict.copy(self)
 
+    def _set_ephemeral(self, key, value):
+        self._ephemeral[key] = value
+        # Keep this worker's local cache in sync too.
+        with self._store._lock:
+            local = self._store._ephemeral.setdefault(self._id, {})
+            local[key] = value
+
     def __setitem__(self, key, value):
         if key in EPHEMERAL_KEYS:
-            self._ephemeral[key] = value
-            # Keep this worker's local cache in sync too.
-            with self._store._lock:
-                local = self._store._ephemeral.setdefault(self._id, {})
-                local[key] = value
+            self._set_ephemeral(key, value)
             return
         super().__setitem__(key, value)
         self._store.save(self._id, self.persistent())
@@ -101,10 +104,7 @@ class TrackedJob(dict):
         persistent_changed = False
         for key, value in fields.items():
             if key in EPHEMERAL_KEYS:
-                self._ephemeral[key] = value
-                with self._store._lock:
-                    local = self._store._ephemeral.setdefault(self._id, {})
-                    local[key] = value
+                self._set_ephemeral(key, value)
             else:
                 super().__setitem__(key, value)
                 persistent_changed = True

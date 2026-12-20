@@ -23,7 +23,7 @@ from single_image_fine_grained import (
 from species_identification_cards import resolve_card_settings
 from knowledge_graph_runtime import resolve_knowledge_graph_settings
 
-from doubao_report import create_boss_report
+from doubao_report import create_boss_report, report_defaults
 from pipeline_config import load_pipeline_config
 from scene_prompts import ROUTER_PROMPTS
 from taxonomy_registry import (
@@ -1005,36 +1005,7 @@ def finalize_local_candidate(local_result, provisional_candidate, config):
 
 
 def base_boss_report(quality_score):
-    return {
-        "qualityScore": int(quality_score),
-        "canIdentify": False,
-        "describe": "",
-        "categories": "Unknown",
-        "alias": "",
-        "name": "Unknown",
-        "gender": "Unknown",
-        "age": "Unknown",
-        "plumage": "Unknown",
-        "healthStatus": 8000,
-        "healthIssues": [],
-        "healthDescription": "No health conclusion was made from the local classifier.",
-        "rarity": "Unknown",
-        "rarityReason": "Location was not used for rarity assessment.",
-        "colorTags": [],
-        "patternTags": [],
-        "shapeTags": [],
-        "behaviorTags": [],
-        "flock": False,
-        "bird": False,
-        "person": False,
-        "squirrel": False,
-        "raccoon": False,
-        "rattus": False,
-        "snake": False,
-        "opossum": False,
-        "animal": False,
-        "confidence": 0.0,
-    }
+    return report_defaults(quality_score)
 
 
 def uncertain_report(local_result, reason):
@@ -2221,12 +2192,13 @@ def _event_vlm_inputs(config, image_path, extra_frames, frame_gate, local_result
     return images, crops
 
 
-def prepare_local(image_path, runtime, region=None, use_crop=True,
-                  extra_frames=(), observation=None, frame_detections=None):
-    """Run the local BioCLIP chain only. The returned object is handed to
-    review_prepared() later; Doubao review is the only async stage."""
-    started = time.perf_counter()
-    assert_same_event_frames(image_path, extra_frames)
+def _gate_or_analyze_local(image_path, runtime, region, use_crop, extra_frames,
+                           observation, frame_detections):
+    """门禁无鸟时短路返回，否则跑本地 BioCLIP 链。
+
+    返回 ``(local_result, original, focus)``。门禁命中（``local_result`` 已由
+    ``build_gate_no_bird_local`` 构造）时 ``original``/``focus`` 为 None。
+    """
     config = runtime[1]._pipeline_config
     frames = [image_path, *[p for p in extra_frames if p is not None]]
     local_result = build_gate_no_bird_local(
@@ -2240,6 +2212,19 @@ def prepare_local(image_path, runtime, region=None, use_crop=True,
         )
     else:
         original, focus = None, None
+    return local_result, original, focus
+
+
+def prepare_local(image_path, runtime, region=None, use_crop=True,
+                  extra_frames=(), observation=None, frame_detections=None):
+    """Run the local BioCLIP chain only. The returned object is handed to
+    review_prepared() later; Doubao review is the only async stage."""
+    started = time.perf_counter()
+    assert_same_event_frames(image_path, extra_frames)
+    config = runtime[1]._pipeline_config
+    local_result, original, focus = _gate_or_analyze_local(
+        image_path, runtime, region, use_crop, extra_frames, observation, frame_detections,
+    )
     frame_gate = frame_gate_decision(local_result, config.get("frameGate") or {})
     local_result["frameGate"] = frame_gate
     event_images, event_focus_crops = _event_vlm_inputs(
@@ -2408,31 +2393,21 @@ def frame_gate_decision(local_result, settings):
         and intruder_score - bird_score >= intruder_margin
     )
     if not enabled:
-        return {
-            "enabled": False,
-            "indexes": list(range(len(scores))),
-            "scores": scores,
-            "minimumFrameScore": minimum,
-            "squirrelHint": squirrel_hint,
-            "intruderHint": squirrel_hint,
-            "intruderCategory": intruder_category,
-            "intruderScore": round(intruder_score, 6),
-            "intruderMinimumScore": intruder_minimum,
-            "intruderMargin": intruder_margin,
-            "reason": "disabled",
-        }
-    indexes = [index for index, score in enumerate(scores) if score >= minimum]
-    if squirrel_hint:
-        # The thief may sit in a frame where the bird detector fired nothing
-        # (or fired on a different bird); send every frame so the VLM can see it.
         indexes = list(range(len(scores)))
-        reason = "intruder_passthrough"
-    elif indexes:
-        reason = "bird_frames"
+        reason = "disabled"
     else:
-        reason = "no_bird_frames"
+        indexes = [index for index, score in enumerate(scores) if score >= minimum]
+        if squirrel_hint:
+            # The thief may sit in a frame where the bird detector fired nothing
+            # (or fired on a different bird); send every frame so the VLM can see it.
+            indexes = list(range(len(scores)))
+            reason = "intruder_passthrough"
+        elif indexes:
+            reason = "bird_frames"
+        else:
+            reason = "no_bird_frames"
     return {
-        "enabled": True,
+        "enabled": enabled,
         "indexes": indexes,
         "scores": scores,
         "minimumFrameScore": minimum,
@@ -2550,6 +2525,19 @@ def _event_frame_crops(event_images, local_result, limit=2):
     return [crop for _, crop in candidates[:limit]]
 
 
+def _finalize_with_meta(report, doubao_meta, local_result, decision_source,
+                        review_mode, review_trigger, frame_gate, started):
+    """finalize_decision 后统一写入 review 元信息并返回 output。"""
+    output = finalize_decision(report, doubao_meta, local_result, decision_source)
+    output["meta"].update({
+        "reviewMode": review_mode,
+        "reviewTrigger": review_trigger,
+        "frameGate": frame_gate,
+        "totalLatencyMs": round((time.perf_counter() - started) * 1000),
+    })
+    return output
+
+
 def _gate_no_bird_output(local_result, frame_gate, started, review_mode, review_trigger):
     """帧门无鸟时的统一收口：跳过 VLM，返回未确认报告。"""
     report = uncertain_report(local_result, "detection_gate_no_bird")
@@ -2558,16 +2546,10 @@ def _gate_no_bird_output(local_result, frame_gate, started, review_mode, review_
         "reason": "detection_gate_no_bird",
         "latencyMs": 0,
     }
-    output = finalize_decision(
-        report, doubao_meta, local_result, "local_detection_gate_no_bird"
+    return _finalize_with_meta(
+        report, doubao_meta, local_result, "local_detection_gate_no_bird",
+        review_mode, review_trigger, frame_gate, started,
     )
-    output["meta"].update({
-        "reviewMode": review_mode,
-        "reviewTrigger": review_trigger,
-        "frameGate": frame_gate,
-        "totalLatencyMs": round((time.perf_counter() - started) * 1000),
-    })
-    return output
 
 
 def _run_doubao_review(original, focus, local_result, config, review_trigger,
@@ -2621,14 +2603,10 @@ def review_prepared(prepared):
         event_kwargs, request_id=prepared.get("requestId"),
     )
 
-    output = finalize_decision(report, doubao_meta, local_result, decision_source)
-    output["meta"].update({
-        "reviewMode": "on",
-        "reviewTrigger": "forced",
-        "frameGate": prepared.get("frameGate"),
-        "totalLatencyMs": round((time.perf_counter() - started) * 1000),
-    })
-    return output
+    return _finalize_with_meta(
+        report, doubao_meta, local_result, decision_source,
+        "on", "forced", frame_gate, started,
+    )
 
 
 def finalize_decision(report, doubao_meta, local_result, decision_source):
@@ -2669,18 +2647,9 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
              extra_frames=(), observation=None, frame_detections=None):
     started = time.perf_counter()
     config = runtime[1]._pipeline_config
-    frames = [image_path, *[p for p in extra_frames if p is not None]]
-    local_result = build_gate_no_bird_local(
-        image_path, frames, runtime, frame_detections, config.get("frameGate") or {},
+    local_result, original, focus = _gate_or_analyze_local(
+        image_path, runtime, region, use_crop, extra_frames, observation, frame_detections,
     )
-    if local_result is None:
-        observation_kwargs = {"observation": observation} if observation is not None else {}
-        local_result, original, focus = analyze_local(
-            image_path, runtime, region=region, use_crop=use_crop, extra_frames=extra_frames,
-            frame_detections=frame_detections, **observation_kwargs,
-        )
-    else:
-        original, focus = None, None
     review_mode = review_mode or config["review"]["defaultMode"]
     if review_mode not in {"auto", "on", "off"}:
         raise ValueError("review_mode 必须是 auto、on 或 off。")
@@ -2714,14 +2683,10 @@ def classify(image_path, runtime, region=None, use_crop=True, review_mode=None,
         doubao_meta = {"status": "skipped", "reason": "local_policy_passed", "latencyMs": 0}
         decision_source = "local_direct"
 
-    output = finalize_decision(report, doubao_meta, local_result, decision_source)
-    output["meta"].update({
-        "reviewMode": review_mode,
-        "reviewTrigger": review_trigger,
-        "frameGate": frame_gate,
-        "totalLatencyMs": round((time.perf_counter() - started) * 1000),
-    })
-    return output
+    return _finalize_with_meta(
+        report, doubao_meta, local_result, decision_source,
+        review_mode, review_trigger, frame_gate, started,
+    )
 
 
 # ---------------------------------------------------------------------------

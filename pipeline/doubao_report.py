@@ -1535,10 +1535,15 @@ def normalize_health_status(report):
     return report
 
 
-def complete_report(report):
-    """Fill the non-model report fields and derive animal booleans by rule."""
-    defaults = {
-        "qualityScore": 0,
+def report_defaults(quality_score=0):
+    """报告字段的默认值。
+
+    ``complete_report`` 用它补齐缺失字段，``bird_cli.base_boss_report`` 用它
+    构造全新报告；两处字段集合与默认值必须一致，所以只保留这一份定义。
+    每次调用返回新字典，列表默认值不会被调用方共享。
+    """
+    return {
+        "qualityScore": int(quality_score),
         "canIdentify": False,
         "describe": "",
         "categories": "Unknown",
@@ -1567,7 +1572,11 @@ def complete_report(report):
         "animal": False,
         "confidence": 0.0,
     }
-    for key, value in defaults.items():
+
+
+def complete_report(report):
+    """Fill the non-model report fields and derive animal booleans by rule."""
+    for key, value in report_defaults().items():
         report.setdefault(key, value)
     name = " ".join(str(report.get("name") or "").split())
     lowered = name.casefold()
@@ -1664,6 +1673,20 @@ def domestic_morph_exception(report, review, *, support_count, color_support_cou
     return any(term in text_blob for term in DOMESTIC_MORPH_TERMS)
 
 
+def _has_valid_distinguishing_rank(item, rank, candidate_limit):
+    """特征是否携带一个落在候选范围内的、有别于当前 rank 的区分性候选。"""
+    ranks = item.get("distinguishesFromCandidateRanks")
+    if not isinstance(ranks, list):
+        return False
+    return any(
+        isinstance(other_rank, int)
+        and not isinstance(other_rank, bool)
+        and 1 <= other_rank <= candidate_limit
+        and other_rank != rank
+        for other_rank in ranks
+    )
+
+
 def enforce_candidate_decision(
     report,
     review,
@@ -1734,14 +1757,7 @@ def enforce_candidate_decision(
     support_count = sum(item.get("status") == "supports" for item in features)
     distinguishing_support_count = sum(
         item.get("status") == "supports"
-        and isinstance(item.get("distinguishesFromCandidateRanks"), list)
-        and any(
-            isinstance(other_rank, int)
-            and not isinstance(other_rank, bool)
-            and 1 <= other_rank <= candidate_limit
-            and other_rank != rank
-            for other_rank in item["distinguishesFromCandidateRanks"]
-        )
+        and _has_valid_distinguishing_rank(item, rank, candidate_limit)
         for item in features
     )
     color_support_count = sum(
@@ -1753,14 +1769,7 @@ def enforce_candidate_decision(
         item.get("status") == "supports"
         and item.get("feature") != "body_color"
         and item.get("diagnosticity") == "species_specific"
-        and isinstance(item.get("distinguishesFromCandidateRanks"), list)
-        and any(
-            isinstance(other_rank, int)
-            and not isinstance(other_rank, bool)
-            and 1 <= other_rank <= candidate_limit
-            and other_rank != rank
-            for other_rank in item["distinguishesFromCandidateRanks"]
-        )
+        and _has_valid_distinguishing_rank(item, rank, candidate_limit)
         for item in features
     )
     conflict_count = sum(item.get("status") == "conflicts" for item in features)

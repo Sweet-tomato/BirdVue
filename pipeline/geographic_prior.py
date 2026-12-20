@@ -133,6 +133,35 @@ def _load_asset_cached(path_str, modified_ns, size, expected_hash, taxonomy_vers
     return content, digest, asset
 
 
+def _locate_cell(settings, point, root, taxonomy_version):
+    """加载分布资产并选出包含该点的唯一网格。
+
+    返回 ``(digest, asset, cell, reason)``：``asset`` 加载成功时非 None；
+    ``cell`` 为 None 时 ``reason`` 说明中性回退原因，否则 ``reason`` 为 None。
+    配置缺失时不加载资产（此时 asset 为 None）；其余 IO/校验错误照常抛出，
+    由调用方统一转为中性结果。
+    """
+    value = settings.get("dataFile")
+    expected_hash = settings.get("expectedSha256")
+    if not value or not expected_hash:
+        return None, None, None, "distribution_asset_not_configured"
+    path = Path(value)
+    if not path.is_absolute():
+        path = Path(root) / path
+    _content, digest, asset = _load_asset_cached(
+        str(path), path.stat().st_mtime_ns, path.stat().st_size,
+        expected_hash, taxonomy_version,
+    )
+    latitude, longitude = point
+    cells = [c for c in asset["cells"]
+             if c["bounds"][0] <= longitude <= c["bounds"][2]
+             and c["bounds"][1] <= latitude <= c["bounds"][3]]
+    cell = _select_cell(cells)
+    if cell is None:
+        return digest, asset, None, ("outside_coverage" if not cells else "ambiguous_cell_coverage")
+    return digest, asset, cell, None
+
+
 def geographic_support(settings, observation, *, root, taxonomy_version):
     """Return finite bounded bonuses and an audit status; failures are neutral.
 
@@ -154,27 +183,14 @@ def geographic_support(settings, observation, *, root, taxonomy_version):
         max_bonus = settings.get("maxBonus", 0.02)
         if isinstance(max_bonus, bool) or not isinstance(max_bonus, (int, float)) or not math.isfinite(max_bonus) or not 0 <= max_bonus <= 0.05:
             raise ValueError("maxBonus must be finite and in [0, 0.05].")
-        value = settings.get("dataFile")
-        expected_hash = settings.get("expectedSha256")
-        if not value or not expected_hash:
-            status["reason"] = "distribution_asset_not_configured"
+        digest, asset, cell, reason = _locate_cell(settings, point, root, taxonomy_version)
+        if asset is None:
+            status["reason"] = reason
             return {}, status
-        path = Path(value)
-        if not path.is_absolute():
-            path = Path(root) / path
-        content, digest, asset = _load_asset_cached(
-            str(path), path.stat().st_mtime_ns, path.stat().st_size,
-            expected_hash, taxonomy_version,
-        )
-        latitude, longitude = point
-        cells = [c for c in asset["cells"]
-                 if c["bounds"][0] <= longitude <= c["bounds"][2]
-                 and c["bounds"][1] <= latitude <= c["bounds"][3]]
         status.update({"assetSha256": digest, "source": asset["source"]["name"],
                        "license": asset["source"]["license"], "maxBonus": max_bonus})
-        cell = _select_cell(cells)
         if cell is None:
-            status["reason"] = "outside_coverage" if not cells else "ambiguous_cell_coverage"
+            status["reason"] = reason
             return {}, status
         month = observation_month(observation.get("observedAt"))
         bonuses = {}
@@ -225,25 +241,9 @@ def allowed_species(settings, observation, *, root, taxonomy_version):
         status["reason"] = "missing_or_invalid_wgs84_location"
         return None, status
     try:
-        value = settings.get("dataFile")
-        expected_hash = settings.get("expectedSha256")
-        if not value or not expected_hash:
-            status["reason"] = "distribution_asset_not_configured"
-            return None, status
-        path = Path(value)
-        if not path.is_absolute():
-            path = Path(root) / path
-        content, digest, asset = _load_asset_cached(
-            str(path), path.stat().st_mtime_ns, path.stat().st_size,
-            expected_hash, taxonomy_version,
-        )
-        latitude, longitude = point
-        cells = [c for c in asset["cells"]
-                 if c["bounds"][0] <= longitude <= c["bounds"][2]
-                 and c["bounds"][1] <= latitude <= c["bounds"][3]]
-        cell = _select_cell(cells)
+        digest, asset, cell, reason = _locate_cell(settings, point, root, taxonomy_version)
         if cell is None:
-            status["reason"] = "outside_coverage" if not cells else "ambiguous_cell_coverage"
+            status["reason"] = reason
             return None, status
         month = observation_month(observation.get("observedAt"))
         ids = set()

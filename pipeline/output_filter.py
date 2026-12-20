@@ -64,6 +64,13 @@ def _default_resolver(name):
         return None
 
 
+def _review_decision(result):
+    """读取 meta.review.decision；任一层不是 dict 都返回 None（保持原防御行为）。"""
+    meta = (result or {}).get("meta") or {}
+    review = meta.get("review") if isinstance(meta, dict) else None
+    return review.get("decision") if isinstance(review, dict) else None
+
+
 def _clear_species_name(result, report):
     """清空物种名称及其对外副本。
 
@@ -102,10 +109,7 @@ def dirty_result_reasons(result, settings, resolver=None):
         (result or {}).get("meta") or {}
     ).get("decisionSource") == "doubao_open_set_escape_review":
         return []
-    meta = (result or {}).get("meta") or {}
-    review = meta.get("review") if isinstance(meta, dict) else None
-    decision = review.get("decision") if isinstance(review, dict) else None
-    if decision in {"genus", "family"}:
+    if _review_decision(result) in {"genus", "family"}:
         # 只到属/科的结果不返回名称（由 clean_result_species_name 清空），
         # 本函数保持纯判断，不原地改数据。
         return []
@@ -155,10 +159,7 @@ def clean_result_species_name(result, settings):
     if not bool(settings.get("enabled", False)):
         return
     report = (result or {}).get("report") or {}
-    meta = (result or {}).get("meta") or {}
-    review = meta.get("review") if isinstance(meta, dict) else None
-    decision = review.get("decision") if isinstance(review, dict) else None
-    if decision in {"genus", "family"}:
+    if _review_decision(result) in {"genus", "family"}:
         _clear_species_name(result, report)
         return
     name = str(report.get("name") or "").strip()
