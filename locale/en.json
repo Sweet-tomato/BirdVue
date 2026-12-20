@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Code Refactor Agent",
+    "description": "A behavior-preserving refactoring agent. Pick \"code refactor\" in a new session and state the refactoring goal: it first pins a behavior baseline (existing tests, characterization tests or read-only observation), then changes structure in small reversible steps, re-running the same checks and recording commands and exit codes. Structure only, never behavior. It does not deploy, touch production, change secrets or commit unless explicitly asked. Installing it also registers the `code_refactor` tool so other sessions can delegate to a dedicated refactoring subagent."
+  }
+}

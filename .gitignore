@@ -1,0 +1,14 @@
+# 本地安装产物，不入库
+node_modules/
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
+
+# 密钥：任何真实凭据都不入库
+*.env
+.env
+*.pem
+*.key

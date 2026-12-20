@@ -1,0 +1,27 @@
+{
+  "name": "@local/dsh-code-refactor-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "行为保持的代码重构 agent：先固定行为基线，再做小步可回滚的结构改动，每步都给可复查验证证据。",
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "README.md",
+    "locale/*.json",
+    "icon.svg",
+    "skills"
+  ]
+}

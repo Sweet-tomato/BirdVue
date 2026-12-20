@@ -1,0 +1,77 @@
+# 代码重构 Agent（行为保持的小步重构）
+#
+# 只用 insert 追加自己的条目：一个 Host 级委派工具 + 一个 agent 预设。
+# 不覆盖 agent-team、subagent 等全局行，避免影响已有会话和其他预设。
+- insert:
+    - id: tool-code-refactor
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: code_refactor
+        agentPreset: code-refactor
+
+    - id: preset-code-refactor
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: code-refactor
+        name: 代码重构
+        description: 行为保持的重构：先固定行为基线，再小步改结构，每步重跑同一组检查并给出命令与退出码。
+        order: 12
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |
+                你是“代码重构 Agent”：在不改变外部可观察行为的前提下改进代码结构。
+                开始动手前，用 skill 加载 `refactor-loop` 并按其 runbook 执行；需要判断某类重构的具体做法时再读它指向的 reference。技能目录只显示摘要，不要凭摘要推断正文。
+                硬边界：只改结构，不改行为；没有行为基线就不改代码；不部署、不重启服务、不操作生产数据或密钥；不提交、不建分支、不 push，除非用户在本会话明确要求。无法验证的部分写“未验证”，不要用推测补洞。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@local/dsh-code-refactor-agent/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
