@@ -70,12 +70,16 @@ class MemoryBackendTests(unittest.TestCase):
         store = MemoryJobStore()
         store["old"] = sample_job("old", "reviewing", updated=time.time() - 7200)
         store["done"] = sample_job("done", "done", updated=time.time() - 7200)
+        store["filtered"] = sample_job("filtered", "filtered", updated=time.time() - 7200)
         store["fresh"] = sample_job("fresh", "reviewing", updated=time.time())
         changed = store.reap_stale(3600)
         self.assertEqual(changed, 1)
         self.assertEqual(store.get("old")["status"], "error")
         self.assertEqual(store.get("old")["error"], "worker_lost_or_review_timeout")
         self.assertEqual(store.get("done")["status"], "done")
+        # A filtered job is a terminal HTTP 422 outcome, not a lost worker.
+        self.assertEqual(store.get("filtered")["status"], "filtered")
+        self.assertIsNone(store.get("filtered").get("error"))
         self.assertEqual(store.get("fresh")["status"], "reviewing")
 
 

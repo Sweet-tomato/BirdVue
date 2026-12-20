@@ -1,13 +1,13 @@
 # 生产运行手册
 
-最后更新：2026-11-24 CST
+最后更新：2026-12-20 CST
 
 ## 一、部署形态
 
 - systemd 单元 `bird-service`（源 `deploy/bird-service.service`），`Restart=always`，日志追加 `logs/uvicorn.log`。
 - 启动脚本 `start_service.sh`，通过 `EnvironmentFile` 加载 `config/service.env`（权限 600，不入库）。
-- 监听 `0.0.0.0:8000`，uvicorn 单 worker，CPU 推理。
-- 音频服务 `api/bird_audio_service.py`（`:8001`）代码、模型、启动脚本就绪，**尚未部署 systemd 单元**；手工启动用 `bash start_audio.sh`。
+- 监听 `0.0.0.0:8000`，uvicorn 默认单 worker（`BIRD_WORKERS=1`），CPU 推理；多 worker 必须同时配置 `BIRD_STATE_BACKEND=sqlite|redis`，`start_service.sh` 会在 `BIRD_WORKERS>1` 且仍为 `memory` 时拒绝启动。队列仍是每进程内存队列，多 worker 不共享任务执行/负载均衡。
+- 音频服务 `api/bird_audio_service.py`（`:8001`）代码、模型、启动脚本就绪，**尚未部署 systemd 单元**；手工启动用 `bash start_audio.sh`（使用 PATH 中的 `uvicorn`，可用 `BIRD_UVICORN` 覆盖）。
 
 ## 二、常用命令
 
@@ -28,20 +28,21 @@ curl -s http://127.0.0.1:8000/health/state
 `config/service.env`：
 
 - 豆包：`OPENAI_BASE_URL1`、`OPENAI_VLM_MODEL1`、`OPENAI_API_KEY1`、`DOUBAO_REASONING_EFFORT=minimal`、`DOUBAO_MAX_OUTPUT_TOKENS=2048`
-- 鉴权：`BIRD_API_KEY`（留空不鉴权）
+- 鉴权：`BIRD_API_KEY` **必填**；留空且未显式设 `BIRD_ALLOW_NO_AUTH=1` 时服务拒绝启动（fail-closed）。仅本地调试可设 `BIRD_ALLOW_NO_AUTH=1`，生产禁用。
 - 复核：`BIRD_REVIEW_ENABLED=1`
-- 并发：`BIRD_MAX_CONCURRENCY`、`BIRD_QUEUE_WORKERS`、`BIRD_LOCAL_CONCURRENCY`、`BIRD_MAX_PENDING`
+- 并发：`BIRD_MAX_CONCURRENCY`（同步推理与异步复核共用信号量）、`BIRD_QUEUE_WORKERS`、`BIRD_LOCAL_CONCURRENCY`、`BIRD_MAX_PENDING`（每 worker 队列，不含正在处理）
 - 落盘与日志：`BIRD_PERSIST_ENABLED`、`BIRD_RETENTION_DAYS`、`BIRD_LOG_RETENTION_DAYS`
+- 任务生命周期：`BIRD_JOB_TTL_SECONDS`（默认 3600，状态元数据保留/轮询窗口）、`BIRD_STALE_JOB_SECONDS`（默认 900，超过即由独立 reaper 标 error）、`BIRD_REAP_INTERVAL_SECONDS`（默认 60）
 
 `config/pipeline_config.json`：
 
 - `localDecision.marginThreshold=0.05`（20261121 批次标定）
 - `openSetEscape.enabled=true`（单链路，每事件一次豆包）
-- `geographicPrior`：`enabled=true`、`filterMode=hard`、`minPoolSpecies=20`，资产为 GBIF 3° 网格（中国+北美 473 格）；设备传 `location` 时硬过滤候选池，未传或覆盖范围外中性回退。豆包能看到坐标与过滤说明，非本地鸟仍可走 `outsideCandidates` 提案并审计 `geoFilterBypassed`
-- `review.defaultMode=auto`
+- `geographicPrior`：`enabled=true`、`filterMode=hard`、`minPoolSpecies=20`，资产为中国 3°（293 格）+ 北美 3°（180 格）+ 美国 CONUS 1°（1455 格），重叠取最小面积；设备传 `location` 时硬过滤候选池，未传/覆盖外/有效本地池过小时中性回退。豆包能看到坐标与过滤说明，非本地鸟仍可走 `outsideCandidates` 提案并审计 `geoFilterBypassed`
+- `review.defaultMode=auto`（仅 CLI/`classify` 使用；HTTP API 在 `BIRD_REVIEW_ENABLED=1` 时固定强制复核）
 
-运行参数：`BIRD_WORKERS`、`BIRD_CPU_THREADS`（默认 4）、`BIRD_DETECT_DEDUP`（默认 1）、`BIRD_STATE_BACKEND`（`memory|sqlite|redis`）。
-`BIRD_WORKERS>=2` 时必须配 `sqlite|redis`，否则轮询落到别的 worker 会 404。
+运行参数：`BIRD_WORKERS`、`BIRD_CPU_THREADS`（默认 4）、`BIRD_DETECT_DEDUP`（默认 1）、`BIRD_STATE_BACKEND`（`memory|sqlite|redis`）、`BIRD_STATE_SQLITE_PATH`、`BIRD_STATE_REDIS_URL`（redis 后端还需额外安装 `redis` 包）。
+`BIRD_WORKERS>=2` 时必须配 `sqlite|redis`，否则轮询落到别的 worker 会 404；即便如此，队列与 `prepared` 仍在进程内，崩溃任务只标 error 不重跑，回调也可能丢失。
 
 ## 四、已验证性能（2026-11-11 隔离实例 A/B）
 

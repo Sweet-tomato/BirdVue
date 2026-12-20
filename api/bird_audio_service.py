@@ -33,6 +33,7 @@ import audio_cli  # noqa: E402
 from api._common import (  # noqa: E402
     authorize as _common_authorize,
     build_public_opener as _common_build_public_opener,
+    redact_url as _common_redact_url,
 )
 
 CONFIG = Path(os.environ.get("BIRD_CONFIG", SERVICE_ROOT / "config" / "pipeline_config.json"))
@@ -45,6 +46,7 @@ RETENTION_DAYS = int(os.environ.get("BIRD_RETENTION_DAYS", "30"))
 DATA_DIR = Path(os.environ.get("BIRD_AUDIO_DATA_DIR", SERVICE_ROOT / "data" / "audio"))
 LOG_DIR = Path(os.environ.get("BIRD_LOG_DIR", SERVICE_ROOT / "logs"))
 LOG_RETENTION_DAYS = int(os.environ.get("BIRD_LOG_RETENTION_DAYS", "30"))
+AUDIO_DOWNLOAD_TIMEOUT_SECONDS = float(os.environ.get("BIRD_DOWNLOAD_TIMEOUT_SECONDS", "60"))
 log = logging.getLogger("bird_audio")
 
 
@@ -87,11 +89,17 @@ def _download_audio(url: str, directory: Path) -> Path:
     """公网 IP 固定 + 20MB 流式上限 + 魔数校验（wav/flac/ogg/mp3）。"""
     tmp = directory / ".audio.part"
     try:
+        # PERSIST_ENABLED=0 skips request.json, so the request directory may
+        # not exist yet. Create it before opening the temp download file.
+        directory.mkdir(parents=True, exist_ok=True)
         request = urllib.request.Request(url, headers={"User-Agent": "bird-audio/1.0"})
         opener = _common_build_public_opener(url, 'audio', no_redirect=True)
         with opener.open(request, timeout=60) as response, tmp.open("wb") as out:
             total = 0
+            deadline = time.monotonic() + AUDIO_DOWNLOAD_TIMEOUT_SECONDS
             while True:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("audio_download_timeout")
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
@@ -128,7 +136,7 @@ def _persist(directory: Path, name: str, payload: Any) -> None:
 
 
 def _prune_expired() -> int:
-    if not DATA_DIR.exists():
+    if not DATA_DIR.exists() or RETENTION_DAYS <= 0:
         return 0
     cutoff = time.time() - RETENTION_DAYS * 86400
     removed = 0
@@ -185,6 +193,25 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Bird Audio Identification", version="1.0", lifespan=lifespan)
 
+AUTH_PREFIXES = ("/v1/",)
+SCHEMA_PATHS = {"/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
+
+
+@app.middleware("http")
+async def require_auth(request, call_next):
+    """Reject unauthenticated requests before FastAPI validates the body.
+
+    Mirrors the image service: otherwise an unauthenticated caller can get a
+    422 schema error instead of 401, and the OpenAPI pages stay public.
+    """
+    path = request.url.path
+    if API_KEY and (path.startswith(AUTH_PREFIXES) or path in SCHEMA_PATHS):
+        try:
+            _authorize(request.headers.get("authorization"))
+        except HTTPException:
+            return JSONResponse(status_code=401, content={"detail": "unauthorized"})
+    return await call_next(request)
+
 
 @app.get("/health/live")
 async def live():
@@ -203,7 +230,6 @@ async def state_health():
         "audioReady": bool(app.state.engine),
         "enabled": AUDIO_ENABLED,
         "concurrency": CONCURRENCY,
-        "dataDir": str(DATA_DIR),
     })
 
 
@@ -227,17 +253,24 @@ async def identify_audio(
     url = _extract_audio_urls(payload)[0]
     request_id = uuid.uuid4().hex
     remote = request.client.host if request.client else "-"
-    log.info("audio_request requestId=%s remote=%s url=%s", request_id, remote, url)
+    log.info("audio_request requestId=%s remote=%s url=%s",
+             request_id, remote, _common_redact_url(url))
     directory = _request_dir(request_id)
     _persist(directory, "request.json", {
-        "requestId": request_id, "audioUrls": [url],
+        "requestId": request_id, "audioUrls": [_common_redact_url(url)],
         "receivedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
     })
     started = time.time()
     try:
         async with app.state.semaphore:
             path = await run_in_threadpool(_download_audio, url, directory)
-            result = await run_in_threadpool(app.state.engine.analyze, path)
+            try:
+                result = await run_in_threadpool(app.state.engine.analyze, path)
+            except Exception as error:
+                # Malformed/unsupported audio is a client-visible input error,
+                # not an opaque 500 from the model decode path.
+                log.warning("audio_decode_failed requestId=%s error=%s", request_id, error)
+                raise HTTPException(status_code=400, detail=f"invalid_audio: {error}") from error
             result = {"requestId": request_id, **result}
             _persist(directory, "result.json", result)
             log.info("audio_result requestId=%s status=%s top=%s latencyMs=%d",

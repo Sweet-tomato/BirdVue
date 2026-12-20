@@ -39,7 +39,27 @@ DEFAULT_CONFIG = {
     "topK": 5,
     "sensitivity": 1.0,
     "numThreads": 2,
+    # BirdNET 2.4's 6K label set also contains non-bird classes (Dog, Engine,
+    # Fireworks, ...). By default only labels that resolve in the bird
+    # taxonomy are returned; set false to inspect raw model candidates.
+    "requireTaxonomyMatch": True,
 }
+
+
+def parse_birdnet_label(label: str) -> tuple[str, str]:
+    """Split a BirdNET v2.4 label into (scientificName, commonName).
+
+    Official v2.4 label files use ``Scientific name_Common name`` (for
+    example ``Turdus migratorius_American Robin``). Plain scientific-name
+    labels are accepted too so custom/older label files keep working.
+    """
+    text = str(label or "").strip()
+    if "_" in text:
+        scientific, common = text.split("_", 1)
+        scientific, common = scientific.strip(), common.strip()
+        if scientific and common:
+            return scientific, common
+    return text, text
 
 
 def _resolve(config: dict, key: str) -> Path:
@@ -190,11 +210,20 @@ class AudioEngine:
         rate = int(config["sampleRate"])
         import soundfile as sf
 
-        data, source_rate = sf.read(str(path), dtype="float32", always_2d=True)
+        try:
+            info = sf.info(str(path))
+            source_rate = int(info.samplerate)
+            max_samples = max(1, int(config["maxSeconds"])) * source_rate
+            # Limit decode up front: a 20 MB compressed FLAC/MP3 can expand to
+            # hours of PCM and would otherwise be fully materialised in memory.
+            data, source_rate = sf.read(
+                str(path), frames=max_samples, dtype="float32", always_2d=True,
+            )
+        except Exception as error:  # malformed/unsupported audio is a client error
+            raise ValueError(f"audio_decode_failed: {error}") from error
+        if len(data) == 0:
+            return self._result("no_bird_signal", 0.0, 0, 0, [], {}, started)
         mono = data.mean(axis=1)
-        max_samples = int(config["maxSeconds"]) * source_rate
-        if len(mono) > max_samples:
-            mono = mono[:max_samples]
         samples = _resample(mono, int(source_rate), rate)
         duration = len(samples) / rate
         if duration < 0.5:
@@ -271,10 +300,13 @@ class AudioEngine:
             if score < config["minBirdScore"]:
                 continue
             label = self.recognizer.labels[index]
-            record = self.taxonomy.get(label.casefold())
+            scientific_name, label_common = parse_birdnet_label(label)
+            record = self.taxonomy.get(scientific_name.casefold())
+            if record is None and bool(config.get("requireTaxonomyMatch", True)):
+                continue
             top.append({
-                "scientificName": label,
-                "commonName": record["commonName"] if record else label,
+                "scientificName": scientific_name,
+                "commonName": record["commonName"] if record else label_common,
                 "confidence": round(score, 4),
                 "stableId": record.get("stableId") if record else None,
                 "family": record.get("family") if record else None,
@@ -282,6 +314,16 @@ class AudioEngine:
                 "taxonomyMatched": bool(record),
                 "windows": hit_windows.get(int(index), []),
             })
+        if not top:
+            status = (
+                "noise_only"
+                if max(noise_summary.values(), default=0.0) >= config["noiseGateScore"]
+                else "no_bird_signal"
+            )
+            return self._result(
+                status, duration, total, len(accepted), [], noise_summary,
+                started, windows=[self._window_debug(w) for w in windows],
+            )
         return self._result(
             "ok", duration, total, len(accepted), top, noise_summary,
             started, windows=[self._window_debug(w) for w in windows],

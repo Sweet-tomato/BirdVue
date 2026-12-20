@@ -68,51 +68,55 @@ Authorization: Bearer <BIRD_API_KEY>
 ```
 
 - 服务端按 `location` > `gpsFence` > `attachment` 的顺序取第一个可解析的坐标；值支持数字、数字字符串、JSON 字符串、双重编码的 JSON 字符串，也支持放在 `deviceInfo` 对象内。
-- WGS84 经纬度；`capturedAt` 建议 ISO-8601 字符串（月份权重按事件时间计算，毫秒时间戳只走全年权重）。
-- 传了合法坐标且落在资产覆盖内：BioCLIP 只对 3° 网格内的本地鸟种计算候选，Top5 / margin / 复核短名单全部只来自本地鸟种；`meta.geographicPrior.hardFiltering=true`，`meta.geographicPrior.filter` 给出 `cellId` / `poolSpecies` / `maskedSpecies` / `reason`。
-- 覆盖范围：中国 + 北美，473 格（东经 70–140 北纬 15–55，以及北美）。范围外、坐标非法、本地池小于 `minPoolSpecies`（默认 20）时**中性回退**，行为与不传 location 完全一致，不发 422。
-- 豆包复核会收到设备坐标与“候选池已按本地鸟类过滤”的说明；若图像明显不是本地鸟，豆包可以在 `outsideCandidates` 中提出池外物种，程序校验 AviList 后仍可采纳，审计字段 `review.openSetProposal.geoFilterBypassed=true`、`meta.openSetEscape.geoFilterBypassed=true`。
-- 每个提案必须带 `confidence`（0–1）：低于 `openSetEscape.proposalMinimumConfidence`（当前 0.6）直接拒绝（`proposal_confidence_below_threshold`）。
-- 提案物种在本地候选池内时，还必须排在本地 BioCLIP 前 `openSetEscape.proposalMaximumBioCLIPRank`（当前 10）名，否则以 `proposal_outside_bioclip_top_rank` 拒绝；不在本地池内的外地鸟/迷鸟走 vagrant 路径，不走排名门槛，但要求至少 `openSetEscape.proposalVagrantMinEvidence`（3）条可见证据和高置信度。
-- 采纳后的结果即使置信度被封顶到 0.5（推翻候选 0.4），也不会再被低置信度脏数据规则丢弃（`outputFilter.exemptOpenSetEscape=true`）。
-- 完成态顶层保持 14 字段业务契约，`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
+- WGS84 经纬度；`capturedAt` 建议 ISO-8601 字符串（有月份分布的资产才使用月份权重，毫秒时间戳只走全年权重；当前合并资产是全年成员）。
+- 传了合法坐标且落在资产覆盖内：BioCLIP 只对地理网格内的本地鸟种计算候选，Top5 / margin / 复核短名单全部只来自本地鸟种；`meta.geographicPrior.hardFiltering=true`，`meta.geographicPrior.filter` 给出 `cellId` / `poolSpecies` / `maskedSpecies` / `allowedInRegistry` / `effectivePoolSpecies` / `reason`。
+- 覆盖范围（当前配置注记）：中国 3° 网格 293 格 + 北美 3° 网格 180 格 + 美国 CONUS 1° 网格 1455 格；重叠时取最小面积网格，等面积重叠中性回退。范围外、坐标非法、资产原始池小于 `minPoolSpecies`（默认 20）或**关联到模型 registry 后的有效本地池**小于 `minPoolSpecies`/`review.maxCandidates` 时**中性回退**，行为与不传 location 完全一致，不发 422。
+- 豆包复核会收到设备坐标与“候选池已按本地鸟类过滤”的说明；若图像明显不是本地鸟，豆包可以在 `outsideCandidates` 中提出池外物种，程序校验 AviList 后仍可采纳。审计字段 `review.openSetProposal.geoFilterBypassed` 与 `meta.openSetEscape.geoFilterBypassed` 仅在提案属于本地池外（vagrant）且启用了硬过滤时为 true；本地池内但不在短名单的提案不算 geo bypass。
+- 每个提案必须带 `confidence`（0–1）：低于 `openSetEscape.proposalMinimumConfidence`（当前 0.45）直接拒绝（`proposal_confidence_below_threshold`）。提案还必须通过与普通候选相同的可见证据门：头可见、冲突数不超过支持数、至少 1 个物种特异支持；证据字符串必须非空且去重（`empty_or_invalid_evidence`）。
+- 提案物种在本地候选池内时，还必须排在本地 BioCLIP 前 `openSetEscape.proposalMaximumBioCLIPRank`（当前 10）名，否则以 `proposal_outside_bioclip_top_rank` 拒绝；不在本地池内的外地鸟/迷鸟走 vagrant 路径，不走排名门槛，但要求至少 `openSetEscape.proposalVagrantMinEvidence`（3）条可见证据和高置信度。注意：`openSetCandidatePool` 已按硬过滤后的本地池裁剪，非本地物种不再占据池内 rank。
+- 采纳后保留模型报告的 confidence（当前没有 0.5/0.4 封顶；历史封顶已移除），且 `outputFilter.exemptOpenSetEscape=true` 时不再被低置信度物种规则丢弃（person 仍先判）。
+- 完成态顶层保持 14 个业务字段；同步/轮询另附可选 `中间结果`。`location` 不回显到顶层；生效摘要见 `meta.geographicPrior`（`enabled`/`applied`/`reason`/`filterMode`/`hardFiltering`/`filter` 等）。
 
 #### 结果质量过滤（outputFilter）
 
-服务端返回前会丢弃下列“脏结果”，规则见 `config/pipeline_config.json` 的 `outputFilter`：
+服务端返回前会执行 `outputFilter`，规则见 `config/pipeline_config.json` 的 `outputFilter`。当前默认配置为 `dropPersonAlways=true`、`dropNoBirdFrames=false`、`exemptOpenSetEscape=true`、`lowConfidenceSpeciesThreshold=0.5`、`unknownConfidenceThreshold=0.4`。
 
-| 规则 | 条件 | 默认阈值 |
-|---|---|---|
-| `non_bird_name` | 返回的 name 是非鸟动物英文名（snake/rat/thief 等），且解析不到 AviList 鸟类；偷吃贼结果例外保留（`name=thief`） | 词表 `nonBirdNameTerms` / `allowedAnimalNames` |
-| `low_confidence_thief` | `name=thief` 且 confidence < `thiefMinimumConfidence`（默认 0.5） | 阈值 `thiefMinimumConfidence` |
-| `thief_without_animal_flag` | `name=thief` 但 squirrel/raccoon/rattus/snake/opossum 全不为 true | 无 |
-| `low_confidence_species` | 物种级结果 confidence 低于阈值 | `< 0.5` |
-| `low_confidence_unknown` | `Unknown` / `Unknown Bird` 结果 confidence 低于阈值 | `< 0.4` |
-| `no_bird_result` | 结果为 `No Bird`，整条丢弃（`dropNoBirdResults`） | — |
-| `high_confidence_genus` | `Uncertain <属> species` 属级结果 confidence 达到阈值 | `>= 0.5` |
+**整条丢弃（同步 422 `dirty_result`；异步 `filtered` + 轮询 422，不回调、不写 `result.json`，只写 `filtered.json`）**：
 
-`Unknown Bird` 置信度 < 0.4 会丢弃；`No Bird` 由 `no_bird_result` 整条丢弃；偷吃贼结果（`name=thief`）必须至少一个动物布尔为 true 且 confidence ≥0.5；真实鸟名（如 `Squirrel Cuckoo`）能解析到 AviList，不会被 `non_bird_name` 误杀。
+| 规则 | 条件 |
+|---|---|
+| `person_present` | `report.person=true` 且 `dropPersonAlways=true`；在 open-set 豁免之前判断，所有结果类型都丢弃 |
+| `no_bird_frames` | 仅当 `dropNoBirdFrames=true` 且 `meta.decisionSource=local_detection_gate_no_bird`；当前默认 false，因此无鸟事件保留并返回 `No Bird`/`Unknown Bird` |
+| `non_bird_name` | name 命中非鸟动物词表（按英文词边界/中文子串），且能明确解析为 AviList 非鸟；registry 不可用时保持中性，不误丢 |
+| `thief_without_animal_flag` | `name=thief`/`偷吃贼`，但 squirrel/raccoon/rattus/snake/opossum 全不为 true |
+| `low_confidence_thief` | 带动物 flag 的非鸟结果 confidence 低于 `lowConfidenceThiefThreshold`（未配置时回退 `lowConfidenceSpeciesThreshold=0.5`） |
+| `low_confidence_species` | 物种级结果 confidence < `lowConfidenceSpeciesThreshold`（0.5）；缺失/非法 confidence 按 0 处理 |
 
-命中时：
+**保留事件但清空名称（不是 422，也不是丢弃）**：
 
-- 同步 `POST /v1/identify`：返回 **422**，`detail = {"code": "dirty_result", "reasons": [{rule, name, confidence, threshold}]}`。
-- 异步 `POST /v1/jobs`：任务状态记为 `filtered`，**不发送 callbackUrl 回调**；`GET /v1/results/{id}` 返回 422 + 同样的 `dirty_result` 原因。
-- 命中结果不会写 `result.json`，只写 `filtered.json` 供排查。
+- `meta.review.decision` 为 `genus`/`family`：清空 `report.name`/`report.categories` 及顶层 `commonName`/`scientificName`。
+- `Unknown`/`Unknown Bird` 且 confidence < `unknownConfidenceThreshold`（0.4，含缺失/非法 confidence）：清空名称；`No Bird` 始终保留，不因低置信丢弃。
+
+**豁免**：`meta.decisionSource=doubao_open_set_escape_review` 且 `exemptOpenSetEscape=true` 时，仅跳过 `low_confidence_species` 置信度门槛；person、非鸟名、偷吃贼等检查仍然生效。真实鸟名（如 `Squirrel Cuckoo`、`Cattle Egret`）解析到 AviList 后不会被 `non_bird_name` 误杀。
+
+命中整条丢弃时，`detail = {"code": "dirty_result", "reasons": [{rule, name, confidence, threshold}]}`（无阈值字段的规则只带 `rule`/`name`）。
 
 #### 帧级鸟检测预过滤（frameGate）
 
-服务端先用 YOLOX 鸟检测器逐帧打分，只把**检测到鸟的帧**发给豆包（1–3 帧）：
+服务端先用 YOLOX 鸟检测器逐帧打分，只把**检测到鸟的帧**发给豆包。普通 `bird_frames` 路径最多送 **2 帧**（主帧 + 检测分最强的另一帧）；只有 `intruder_passthrough` 路径会送全部帧（最多 3 帧）：
 
 | 情况 | 行为 |
 |---|---|
-| 3 帧都有鸟 | 传 3 帧 |
+| 3 帧都有鸟 | 送 2 帧（主帧 + 检测分最强的另一帧）；第 3 帧的检测分仍写入文本上下文 |
 | 只有 1–2 帧有鸟 | 只传有鸟的帧，提示词按实际帧数标注 |
-| 3 帧都没有鸟 | 不调用豆包，事件按 `outputFilter.dropNoBirdFrames` 丢弃（同步 422 `no_bird_frames`，异步 `filtered` 不回调） |
-| 3 帧无鸟，但场景路由提示松鼠/蛇/老鼠等偷吃贼 | 仍然传帧给豆包；豆包判断是偷吃贼时 `decision=thief`、`animalType` 填类别、`name/categories=thief`（松鼠阈值 `0.15/0.05`，其它类别 `0.21/0.08`） |
+| 3 帧都没有鸟，且无偷吃贼提示 | 不调用豆包，返回 `No Bird` 或 `Unknown Bird`；仅当 `outputFilter.dropNoBirdFrames=true` 时才按 `no_bird_frames` 丢弃（当前默认 false，保留事件） |
+| 3 帧无鸟，但场景路由提示松鼠/蛇/老鼠等偷吃贼 | 仍然传全部帧（最多 3 帧）给豆包；豆包判断是偷吃贼时 `decision=thief`、`animalType` 填类别、`name/categories=thief` |
 
-配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）、`frameGate.intruderMinimumScore`（其它偷吃贼，默认 0.21）、`frameGate.intruderMargin`（默认 0.08）。阈值越低越不容易漏偷吃贼，但会多花豆包调用。
+配置：`frameGate.enabled`、`frameGate.minimumFrameScore`（默认 0.05）、`frameGate.squirrelMinimumScore`（默认 0.15）、`frameGate.squirrelMargin`（默认 0.05）、`frameGate.intruderMinimumScore`（其它偷吃贼，默认 0.21；`intruderMinimumScores` 可给 snake/opossum 单独设 0.26）、`frameGate.intruderMargin`（默认 0.08）、`frameGate.allowSquirrel`（当前同时控制所有偷吃贼透传）。阈值越低越不容易漏偷吃贼，但会多花豆包调用。
 
-#### 字段说明（2026-12-11）
+送审帧序号映射：`meta.frameGate.sentIndexes` 记录 VLM 实际看到的处理序下标；`report.bestImageIndex` 按 `sentIndexes[primaryFrameIndex-1]` 再映射回原始上传顺序，避免 gated 子集下指向未送审帧。
+
+#### 字段说明（2026-12-20）
 
 - `report` 恢复为 28 字段，顶层恢复为 14 字段（含 `bird`）。
 - VLM schema 暴露全部 28 字段，且 28 个字段全部必填；无法判断时用 `Unknown`/`8000`/空数组，不得省略。
@@ -121,11 +125,11 @@ Authorization: Bearer <BIRD_API_KEY>
 - `animal` 表示除鸟和偷吃贼以外的其它小动物；纯鸟结果 `animal=false`。
 - 同框规则：鸟与松鼠/蛇/鼠/浣熊/负鼠同框时主结果仍为鸟，但对应布尔置 true；鸟与猫/狗等其它小动物同框时 `animal=true`。
 - `confidence` 定义为“结果可信度”，不是物种相似度：物种结果看定种信心；`Unknown Bird` 看“有鸟但无法鉴定”这个结论的信心；`No Bird`/`thief` 看判断本身的信心。
-- 偷吃贼由 `review.decision=thief` + `review.animalType`（squirrel/snake/rat/raccoon/opossum）驱动；程序置 `name/categories=thief`、`bird=false`、`animal=false` 和对应的动物布尔。
+- 偷吃贼由 `review.decision=thief` + `review.animalType`（squirrel/snake/rat/raccoon/opossum）驱动；程序置 `name/categories=thief`、`bird=false`、`animal=false` 和对应的动物布尔。`meta.review.animalType` 回传该类别。
 - name 只允许四类：候选常用名、`Unknown Bird`、`No Bird`、`thief`；其它值由程序覆盖。
 - 没有具体动物布尔时 `thief_without_animal_flag` 丢弃；`confidence` <0.5 由 `low_confidence_thief` 丢弃。
-- `person` 只返回不丢弃。
-- `No Bird` 仍然整条丢弃；`Unknown Bird` 置信度 < 0.4 丢弃；`person` 只返回不丢弃。
+- `person=true` 按 `person_present` **整条丢弃**（同步 422 / 异步 `filtered`），不会返回；`open-set` 豁免也不绕过 person。
+- `No Bird` 保留，不整条丢弃；`Unknown Bird` 置信度 < 0.4 时保留事件并清空名称；属/科级结果同样保留事件并清空名称。
 
 #### 音频识别（独立服务）
 
@@ -171,10 +175,11 @@ curl -X POST http://<server-ip>:8000/v1/jobs \
 | `X-Bird-Event` | `job.done` 或 `job.error` |
 | `X-Bird-Signature` | `sha256=<hex>`，对原始 body 用 `BIRD_CALLBACK_SECRET` 做 HMAC-SHA256；未配置密钥时不发送 |
 
-- 完成态 body 与轮询完成态完全一致（顶层关联字段 + `report` 28 字段 + `meta`）；失败态 body 为 `{"requestId": "...", "status": "error", "error": "..."}`。
+- 回调完成态 body = 顶层 14 字段 + `report` + `meta`，**不含** `中间结果`（该中文审计块只在同步响应与轮询完成态追加）；轮询/同步 body 与回调 body 的差异仅为可选的 `中间结果`。失败态回调 body 为 `{"requestId": "...", "status": "error", "error": "..."}`。
 - 仅接受公网 `http/https` 回调地址，私网/环回地址返回 400 `invalid_callback_url`（内网回调需服务端显式开启 `BIRD_CALLBACK_ALLOW_PRIVATE=1`）。
 - 失败重试：默认最多 3 次、指数退避（5s/10s），单次超时 10s；可用 `BIRD_CALLBACK_MAX_ATTEMPTS`、`BIRD_CALLBACK_TIMEOUT_SECONDS` 调整。业务侧请按 `requestId` 做幂等。
 - 回调与轮询并存，任一通道拿到结果即可。
+- 回调当前是进程内 `asyncio.Task`，重启会丢失未送达回调，且 worker 丢失后被 `reap` 标为 `error` 的任务不会补发回调；只依赖回调的业务方必须保留轮询兜底。生产建议配置 `BIRD_CALLBACK_SECRET`，接收方按 `X-Bird-Request-Id` 幂等去重。
 
 ## 3. 轮询结果
 
@@ -188,6 +193,8 @@ GET /v1/results/{requestId}
 {"requestId": "305cf7d055524e708b0ba2cae008d4af", "status": "processing",
  "frameCount": 1, "local": {"top5": ["..."], "scene": {"route": "bird"}}, "error": null}
 ```
+
+处理中轮询还会带 `headers`（已剔除鉴权类字段）、`imageUrls` 和提交时的扩展字段；`done` 轮询/回调只保留完成态契约字段，不再回显这些提交辅助信息。
 
 完成态（`status` 为 `ok`）：
 
@@ -268,9 +275,11 @@ GET /v1/results/{requestId}
 - VLM 未返回有效 `birdCount` 时为空（0），不再回退到检测框计数，避免把框数当鸟数。
 - `bestImageIndex` 是原始上传顺序的 0 基下标。
 - 优先采用 VLM `review.primaryFrameIndex`（1 基处理顺序）映射回原始顺序；缺失或越界时回退到本地主帧权重：`检测分 × (0.45 + 0.30×清晰度归一 + 0.25×面积归一)`，全部无检测框时取 Laplacian 方差最大帧。
-- 多帧候选融合为 `primary_frame`：本地 BioCLIP 只用主帧，额外帧仍做检测并参与帧门禁，但不参与本地 embedding；避免不同帧的多只鸟混合特征，同时不丢帧。
+- 多帧候选融合当前配置为 `score_mean`：主候选库/补充候选库的 baseline 分数按各帧相似度取均值；额外帧仍做检测并参与帧门禁。`primary_frame`/`embedding_max` 仍是代码支持的模式，但当前配置不是它们。原型图库检索使用 `fusion.image_embedding`（`score_mean` 下仍是逐维 max 的融合向量），场景路由/`viewConsistency` 使用主帧；`frameFusion` 记录 `mode`/`frames`/`embeddedFrames`。
 - 单帧检出多只鸟时，本地 BioCLIP 只使用主鸟裁剪图，不再融合整图 embedding；`meta.frameGate` 之外可在本地审计里看到 `birdCount`/`multipleBirds`。
-- `meta` 为复核过程信息：`decisionSource`/`reviewMode`/`reviewTrigger` 说明判定路径，`traits` 为候选性状子句统计，`geographicPrior` 为地理先验摘要（未传 location 时为 `null`），`usage` 为豆包 token 用量，`vlmStatus` 为 `ok`/`error`/`skipped`。
+- `meta` 为复核过程信息：`decisionSource`/`reviewMode`/`reviewTrigger` 说明判定路径，`traits` 为候选性状子句统计，`geographicPrior` 为地理先验摘要（未传/非法 location 时通常为 `enabled=true` 但 `applied=false`、`reason=missing_or_invalid_wgs84_location` 的对象，不是 `null`），`usage` 为豆包 token 用量，`vlmStatus` 为 `ok`/`error`/`skipped`。
+- 同步 `/v1/identify` 与轮询 `done` 响应另附顶层可选字段 `中间结果`：它是 `meta` 全量审计的中文呈现（含完整 local/doubao 中间态），不参与业务判定；回调 body 不含该字段。该块可能包含服务器本地路径与较长的审计内容，调用方不要把它当作业务契约字段。
+- `meta.review` 额外回传 `animalType` 与 `openSetProposal`（提案被采纳时）；`meta.openSetEscape` 是 open-set 审计的紧凑摘要（`approved`/`reason`/`geoFilterBypassed`/`acceptedCandidate` 等）；完整记录仍在 `中间结果` 与落盘的 `result.json`。
 - 失败时 `status` 为 `error`，错误信息在 `error` 字段。
 
 ## 4. 同步识别（仅调试）
@@ -289,14 +298,14 @@ POST /v1/identify
 | 401 | 缺少或错误的 Bearer key |
 | 404 | `job_not_found`，requestId 不存在或已过期 |
 | 422 | JSON 解析失败或不是字符串数组 |
-| 429 | 任务队列已满（64），稍后重试 |
+| 429 | 当前 worker 的任务队列已满（默认 64，不含已取出正在处理的 8 个 worker），稍后重试；多 worker 时容量为每 worker 一份 |
 | 503 | 服务加载中，稍后重试 |
 
 ## 6. 持久化与日志
 
-- 任务目录：`data/jobs/YYYY/MMDD/<requestId>/`，含 `request.json`、图片与 `result.json`，保留 `BIRD_RETENTION_DAYS`（默认 30）天，每小时巡检整批清理。
+- 任务目录：`data/jobs/YYYY/MMDD/<requestId>/`，含 `request.json`、图片与 `result.json`（或 `filtered.json`/`error.json`），保留 `BIRD_RETENTION_DAYS`（默认 30）天，每小时巡检整批清理。
 - 运行日志：`logs/api.log` 按日切分，保留 30 天。
-- 任务状态在内存中，进程重启会丢失未完成任务；识别结果请业务侧按 requestId 自行落库。
+- 任务状态默认 `memory`（仅当前进程）；设置 `BIRD_STATE_BACKEND=sqlite|redis` 时只共享可序列化元数据，`prepared` 与队列仍在进程内。任务元数据默认保留 `BIRD_JOB_TTL_SECONDS=3600` 秒（过期轮询 404），磁盘结果保留 30 天；重启后未完成任务不会自动续跑，超过 `BIRD_STALE_JOB_SECONDS`（默认 900 秒）未更新会被标为 `error`（不补发回调）。
 
 ## 7. 音频识别服务（独立端口 8001）
 
@@ -314,8 +323,8 @@ Authorization: Bearer <BIRD_API_KEY>
 {"audioUrls": ["https://cdn.example.com/evt-0001/audio0.wav"]}
 ```
 
-- 恰好 1 条公网 `http/https` 音频 URL，≤20 MB、≤60 秒，格式 WAV/FLAC/OGG/MP3（AAC/M4A 需先转码）。
-- BirdNET v2.4 逐 3 秒窗识别；YAMNet 先过滤人声、车流/引擎、风声/雨声、宠物叫声，再叠加谱特征门控。
+- 恰好 1 条公网 `http/https` 音频 URL，≤20 MB；格式 WAV/FLAC/OGG/MP3（AAC/M4A 需先转码）。超过 `audio.maxSeconds`（60 秒）的音频会截断到前 60 秒解码/识别，**不是拒绝**；解码前先按帧数上限读取，避免压缩文件展开占用大量内存。
+- BirdNET v2.4 逐 3 秒窗识别；YAMNet 先过滤人声、车流/引擎、风声/雨声、宠物叫声，再叠加谱特征门控。BirdNET v2.4 的 6K 标签同时包含非鸟类别（Dog/Engine/Fireworks 等），服务默认按 AviList taxonomy 过滤（`audio.requireTaxonomyMatch=true`），只返回可映射的鸟种；关闭该开关时保留原始候选并标记 `taxonomyMatched=false`。
 - 同步返回，不进入图片任务队列：
 
 ```json
@@ -339,7 +348,7 @@ Authorization: Bearer <BIRD_API_KEY>
 - `status` 取值：`ok`（有鸟声候选）、`noise_only`（只有人声/车流/风/宠物等噪音）、`no_bird_signal`（无有效鸟声）。
 - `noiseDominant` 为占主导的噪音类别：`human`/`pet`/`vehicle`/`wind_water`/`media_tools`。
 - 健康检查：`GET /health/live`、`/health/ready`、`/health/state`。
-- 错误码：`400 invalid_audio_url` / `audio_download_failed` / `expect_1_audio_url`，`401 unauthorized`，`503 service_loading`。
+- 错误码：`400 invalid_audio_url` / `audio_download_failed` / `invalid_audio`（魔数通过但解码失败）/ `expect_1_audio_url`，`401 unauthorized`，`503 service_loading`。
 - 结果落盘：`data/audio/YYYY/MMDD/<requestId>/{request.json,audio0.*,result.json}`，按 `BIRD_RETENTION_DAYS` 清理。
 
 ```bash
@@ -348,4 +357,3 @@ curl -X POST http://<server-ip>:8001/v1/audio/identify \
   -H "Content-Type: application/json" \
   -d '{"audioUrls": ["https://cdn.example.com/evt-0001/audio0.wav"]}'
 ```
-

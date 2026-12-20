@@ -42,7 +42,9 @@ from typing import Any, Callable
 
 # Local-stage products are process-local and must never be serialised.
 EPHEMERAL_KEYS = frozenset({"prepared"})
-TERMINAL_STATES = frozenset({"done", "error"})
+# ``filtered`` is a terminal poll state too: callers receive HTTP 422 with the
+# dirty-result reasons. It must never be reaped into a generic worker error.
+TERMINAL_STATES = frozenset({"done", "error", "filtered"})
 
 
 def _json_default(value: Any):

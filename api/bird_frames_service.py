@@ -47,11 +47,12 @@ from api._common import (  # noqa: E402
     assert_public_host as _common_assert_public_host,
     build_public_opener as _common_build_public_opener,
     normalize_location as _common_normalize_location,
+    redact_url as _common_redact_url,
 )
 from bioclip25_runtime import load_runtime as load_bundle_runtime, bundle_stats  # noqa: E402
 from doubao_report import REQUIRED_FIELDS as BUSINESS_FIELDS  # noqa: E402
 from output_filter import clean_result_species_name, dirty_result_reasons  # noqa: E402
-from state_store import build_store  # noqa: E402
+from state_store import TERMINAL_STATES, build_store  # noqa: E402
 
 CONFIG = Path(os.environ.get("BIRD_CONFIG", SERVICE_ROOT / "config" / "pipeline_config.json"))
 MAX_CONCURRENCY = int(os.environ.get("BIRD_MAX_CONCURRENCY", "8"))
@@ -61,6 +62,12 @@ MAX_PENDING = int(os.environ.get("BIRD_MAX_PENDING", "64"))
 LOCAL_CONCURRENCY = int(os.environ.get("BIRD_LOCAL_CONCURRENCY", "2"))
 REVIEW_ENABLED = os.environ.get("BIRD_REVIEW_ENABLED", "1").strip().lower() not in ("0", "false", "no")
 JOB_TTL_SECONDS = int(os.environ.get("BIRD_JOB_TTL_SECONDS", "3600"))
+# A job that has not been updated for this long is considered lost. This is
+# deliberately separate from JOB_TTL_SECONDS (how long finished results are
+# retained): reaping after the retention TTL would delete the evidence before
+# a poller could ever see an explicit error.
+STALE_JOB_SECONDS = max(60, int(os.environ.get("BIRD_STALE_JOB_SECONDS", "900")))
+REAP_INTERVAL_SECONDS = max(10, int(os.environ.get("BIRD_REAP_INTERVAL_SECONDS", "60")))
 DATA_DIR = Path(os.environ.get("BIRD_DATA_DIR", SERVICE_ROOT / "data"))
 IMAGE_FORMATS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
 API_KEY = os.environ.get("BIRD_API_KEY", "")
@@ -99,12 +106,24 @@ RESULT_FIELD_ORDER.insert(RESULT_FIELD_ORDER.index("bestImageIndex"), "birdBox")
 HEADER_IGNORE = {"authorization", "cookie", "proxy-authorization"}
 # 头名按分隔符拆词后命中这些词的也视为敏感（x-api-key、x-auth-token 等），
 # 否则调用方自带的凭证会随结果回传并写进 request.json/result.json。
-HEADER_SENSITIVE_TOKENS = {"key", "token", "secret", "auth", "credential", "session", "signature"}
+# Also match joined forms such as X-ApiKey / X-AccessToken, which token
+# splitting alone misses.
+HEADER_SENSITIVE_TOKENS = {
+    "key", "token", "secret", "auth", "credential", "session", "signature", "password",
+}
+HEADER_SENSITIVE_FRAGMENTS = (
+    "authorization", "cookie", "apikey", "token", "secret", "auth",
+    "credential", "session", "signature", "password",
+)
 
 
 def _sensitive_header(name: str) -> bool:
-    parts = {part for part in re.split(r"[^a-z0-9]+", name.lower()) if part}
-    return bool(parts & HEADER_SENSITIVE_TOKENS)
+    lowered = name.lower()
+    parts = {part for part in re.split(r"[^a-z0-9]+", lowered) if part}
+    if parts & HEADER_SENSITIVE_TOKENS:
+        return True
+    compact = re.sub(r"[^a-z0-9]+", "", lowered)
+    return any(fragment in compact for fragment in HEADER_SENSITIVE_FRAGMENTS)
 
 
 def _order_result(report: dict[str, Any], best_index: int = 0) -> dict[str, Any]:
@@ -130,11 +149,27 @@ def _device_from_headers(headers: dict[str, str] | None) -> str | None:
             or lower.get("x-deviceid") or lower.get("x-device"))
 
 
+OPEN_SET_SUMMARY_FIELDS = (
+    "enabled", "approved", "reason", "confirmationMode", "geoFilterBypassed",
+    "proposalMaximumBioCLIPRank", "acceptedCandidate", "acceptedCandidates",
+    "injectedCandidates",
+)
+
+
+def _open_set_summary(status: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Compact open-set audit block; the full trace stays in ``中间结果``."""
+    if not isinstance(status, dict):
+        return None
+    summary = {key: status.get(key) for key in OPEN_SET_SUMMARY_FIELDS if key in status}
+    return summary or None
+
+
 def _final_result(output: dict[str, Any], *, request_id: str,
                   submit: dict[str, Any] | None = None,
                   headers: dict[str, str] | None = None,
                   frame_count: int = 1, best_index: int = 0,
                   frame_order: list[int] | None = None,
+                  sent_indexes: list[int] | None = None,
                   latency_ms: int | None = None) -> dict[str, Any]:
     """完成态按业务契约输出：顶层关联字段 + report（28 字段）+ meta。"""
     meta = output.get("meta") or {}
@@ -161,11 +196,17 @@ def _final_result(output: dict[str, Any], *, request_id: str,
         frame_order
         and isinstance(primary, int)
         and not isinstance(primary, bool)
-        and 1 <= primary <= len(frame_order)
     ):
         # The VLM saw frames in processing order (best frame first); map its
         # chosen frame back to the original upload order for the API contract.
-        best_index = int(frame_order[primary - 1])
+        # When the frame gate sent a subset, primary indexes the subset.
+        if sent_indexes is not None:
+            if 1 <= primary <= len(sent_indexes):
+                processing_index = int(sent_indexes[primary - 1])
+                if 0 <= processing_index < len(frame_order):
+                    best_index = int(frame_order[processing_index])
+        elif 1 <= primary <= len(frame_order):
+            best_index = int(frame_order[primary - 1])
     report = _order_result(report_data, best_index)
     submit = submit or {}
     return {
@@ -198,9 +239,12 @@ def _final_result(output: dict[str, Any], *, request_id: str,
                 "confidence": review.get("confidence"),
                 "notes": review.get("notes"),
                 "primaryFrameIndex": review.get("primaryFrameIndex"),
+                "animalType": review.get("animalType"),
+                "openSetProposal": review.get("openSetProposal"),
             },
             "traits": doubao.get("candidateTraits"),
             "geographicPrior": _geographic_summary(local.get("geographicPrior")),
+            "openSetEscape": _open_set_summary(doubao.get("openSetEscape")),
             "knowledgeGraph": {
                 "applied": bool((doubao.get("knowledgeGraph") or {}).get("applied"))
             },
@@ -213,7 +257,9 @@ def _final_result(output: dict[str, Any], *, request_id: str,
 
 GEOGRAPHIC_STATUS_FIELDS = (
     "enabled", "applied", "reason", "mode", "cellId", "observationMonth",
-    "supportedSpeciesCount", "seasonalApplied", "hardFiltering", "source",
+    "supportedSpeciesCount", "seasonalApplied", "hardFiltering", "filterMode",
+    "effectivePoolSpecies", "retrievalScope", "visualScoresUnchanged",
+    "filter", "source",
 )
 
 
@@ -392,6 +438,7 @@ def _local_only_output(prepared: dict[str, Any]) -> dict[str, Any]:
             "decisionSource": "local_only",
             "reviewMode": "off",
             "reviewTrigger": None,
+            "frameGate": prepared.get("frameGate"),
             "local": local,
             "doubao": {
                 "status": "skipped",
@@ -490,18 +537,35 @@ def _prune_expired_requests() -> None:
 
 async def _retention_loop(app: FastAPI) -> None:
     while True:
-        await run_in_threadpool(_prune_expired_requests)
-        # 周期回收：worker 中途崩溃的 job 会永远卡在非终态，reap 成显式 error。
-        # sqlite/redis 后端是同步 I/O，必须走线程池避免阻塞事件循环。
         try:
+            await run_in_threadpool(_prune_expired_requests)
             await run_in_threadpool(_cleanup_jobs, app)
+        except Exception as error:  # noqa: BLE001
+            log.warning("retention_loop_failed error=%s", error)
+        await asyncio.sleep(3600)
+
+
+async def _reap_loop(app: FastAPI) -> None:
+    """Periodically mark lost worker jobs as explicit errors.
+
+    Kept separate from retention cleanup: cleanup used to run first and remove
+    every job older than JOB_TTL_SECONDS, so the hourly reaper never saw the
+    stale rows it was supposed to convert. This loop is also much more frequent
+    than hourly retention, so a crashed worker becomes visible in minutes
+    instead of after the full result TTL.
+    """
+    while True:
+        await asyncio.sleep(REAP_INTERVAL_SECONDS)
+        try:
             reaped = await run_in_threadpool(
-                app.state.jobs.reap_stale, JOB_TTL_SECONDS)
+                app.state.jobs.reap_stale, STALE_JOB_SECONDS)
             if reaped:
-                log.warning("stale_jobs_reaped count=%d ttlSeconds=%d", reaped, JOB_TTL_SECONDS)
+                log.warning(
+                    "stale_jobs_reaped count=%d staleSeconds=%d",
+                    reaped, STALE_JOB_SECONDS,
+                )
         except Exception as error:  # noqa: BLE001
             log.warning("reap_stale_failed error=%s", error)
-        await asyncio.sleep(3600)
 
 
 class JobSubmit(BaseModel):
@@ -688,7 +752,7 @@ async def lifespan(app: FastAPI):
     # consumed by this worker's own queue. Default `memory` is identical
     # to the baseline dict for single-worker deployments.
     app.state.jobs = build_store(STATE_BACKEND, data_dir=DATA_DIR)
-    app.state.jobs.reap_stale(JOB_TTL_SECONDS)
+    app.state.jobs.reap_stale(STALE_JOB_SECONDS)
     app.state.queue: asyncio.Queue = asyncio.Queue(maxsize=MAX_PENDING)
     app.state.worker_tasks = []
     app.state.callback_tasks = set()
@@ -697,13 +761,16 @@ async def lifespan(app: FastAPI):
     for _ in range(max(1, QUEUE_WORKERS)):
         app.state.worker_tasks.append(asyncio.create_task(_worker(app)))
     app.state.retention_task = asyncio.create_task(_retention_loop(app))
+    app.state.reap_task = asyncio.create_task(_reap_loop(app))
     log.info("service_ready workers=%d persist=%s retentionDays=%d logDir=%s",
              max(1, QUEUE_WORKERS), PERSIST_ENABLED, RETENTION_DAYS, LOG_DIR)
     yield
     for task in app.state.worker_tasks:
         task.cancel()
     app.state.retention_task.cancel()
+    app.state.reap_task.cancel()
     await asyncio.gather(*app.state.worker_tasks, app.state.retention_task,
+                         app.state.reap_task,
                          return_exceptions=True)
     for task in list(app.state.callback_tasks):
         task.cancel()
@@ -714,8 +781,11 @@ async def lifespan(app: FastAPI):
 async def _worker(app: FastAPI):
     while True:
         request_id = await app.state.queue.get()
-        job = app.state.jobs.get(request_id)
+        job = None
         try:
+            # Keep the state read inside the try/finally: a transient backend
+            # error must not kill the worker or skip queue.task_done().
+            job = app.state.jobs.get(request_id)
             if not job:
                 continue
             job["status"] = "processing"
@@ -748,28 +818,24 @@ async def _worker(app: FastAPI):
                      json.dumps(job["local"].get("scene"), ensure_ascii=False))
             job["updatedAt"] = time.time()
             if REVIEW_ENABLED:
-                output = await run_in_threadpool(
-                    bird_cli.review_prepared, prepared
-                )
-                job["result"] = _final_result(
-                    output, request_id=request_id,
-                    submit=job.get("submit"), headers=job.get("headers"),
-                    frame_count=len(paths),
-                    best_index=job.get("bestImageIndex") or 0,
-                    frame_order=job.get("frameOrder"),
-                    latency_ms=int((time.time() - job.get("createdAt", time.time())) * 1000),
-                )
+                # BIRD_MAX_CONCURRENCY is a process-wide inference budget;
+                # apply it to the review stage as well as sync /v1/identify.
+                async with app.state.semaphore:
+                    output = await run_in_threadpool(
+                        bird_cli.review_prepared, prepared
+                    )
             else:
                 # 模型部署端模式：BIRD_REVIEW_ENABLED=0，只产出本地 Top5 与性状子句。
                 output = _local_only_output(prepared)
-                job["result"] = _final_result(
-                    output, request_id=request_id,
-                    submit=job.get("submit"), headers=job.get("headers"),
-                    frame_count=len(paths),
-                    best_index=job.get("bestImageIndex") or 0,
-                    frame_order=job.get("frameOrder"),
-                    latency_ms=int((time.time() - job.get("createdAt", time.time())) * 1000),
-                )
+            job["result"] = _final_result(
+                output, request_id=request_id,
+                submit=job.get("submit"), headers=job.get("headers"),
+                frame_count=len(paths),
+                best_index=job.get("bestImageIndex") or 0,
+                frame_order=job.get("frameOrder"),
+                sent_indexes=((output.get("meta") or {}).get("frameGate") or {}).get("sentIndexes"),
+                latency_ms=int((time.time() - job.get("createdAt", time.time())) * 1000),
+            )
             # 中间结果的中文呈现只附在对外副本上；过滤规则、日志、回调仍用英文对象。
             job["intermediateZh"] = bird_cli.intermediate_in_chinese(output["meta"])
             log.info("result_ready requestId=%s kind=jobs result=%s",
@@ -829,7 +895,10 @@ async def _worker(app: FastAPI):
 def _cleanup_jobs(app: FastAPI) -> None:
     cutoff = time.time() - JOB_TTL_SECONDS
     for request_id, job in list(app.state.jobs.items()):
-        if job.get("updatedAt", 0) < cutoff:
+        # Only terminal jobs are retention candidates. A non-terminal job is
+        # owned by a worker until the reaper marks it error; deleting it here
+        # would turn a transient processing state into a 404.
+        if job.get("status") in TERMINAL_STATES and job.get("updatedAt", 0) < cutoff:
             if not PERSIST_ENABLED:
                 _discard_dir(Path(job["dir"]))
             app.state.jobs.pop(request_id, None)
@@ -868,11 +937,18 @@ async def ready():
 @app.get("/health/state")
 async def state_health():
     """Read-only production diagnostics (no contract change)."""
+    store_stats = app.state.jobs.describe()
+    bundle_info = bundle_stats()
     return JSONResponse(status_code=200, content={
-        "store": app.state.jobs.describe(),
+        # This endpoint is public (/health/*); do not expose absolute paths,
+        # owner PIDs or config paths.
+        "store": {
+            "backend": store_stats.get("backend"),
+            "jobs": store_stats.get("jobs"),
+        },
         "cpuThreads": CPU_THREADS,
         "detectDedup": bool(bird_cli.DETECT_DEDUP),
-        "sharedBundles": bundle_stats(),
+        "sharedBundles": {"entries": bundle_info.get("entries")},
     })
 
 
@@ -891,7 +967,7 @@ async def identify(
     request_id = uuid.uuid4().hex
     log.info("request_received requestId=%s kind=identify remote=%s urls=%s",
              request_id, request.client.host if request.client else "-",
-             json.dumps(urls, ensure_ascii=False))
+             json.dumps([_common_redact_url(url) for url in urls], ensure_ascii=False))
     directory = _request_dir("sync", request_id)
     directory.mkdir(parents=True, exist_ok=True)
     try:
@@ -919,6 +995,7 @@ async def identify(
                 output, request_id=request_id, submit=submit_meta,
                 headers=header_meta, frame_count=len(paths), best_index=best_index,
                 frame_order=frame_order,
+                sent_indexes=((output.get("meta") or {}).get("frameGate") or {}).get("sentIndexes"),
                 latency_ms=int((time.time() - started) * 1000),
             )
             log.info("result_ready requestId=%s kind=identify result=%s",
@@ -959,7 +1036,8 @@ async def create_job_async(
     directory = _request_dir("jobs", request_id)
     directory.mkdir(parents=True, exist_ok=True)
     _persist(directory, "request.json", {
-        "requestId": request_id, "imageUrls": list(urls),
+        "requestId": request_id,
+        "imageUrls": [_common_redact_url(url) for url in urls],
         "frameCount": len(urls), "submit": submit_meta, "headers": header_meta,
         "receivedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
     })

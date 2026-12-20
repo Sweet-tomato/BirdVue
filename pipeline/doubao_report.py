@@ -1496,19 +1496,51 @@ HEALTH_STATUS_LABELS = {
     8002: "injured",
     8003: "stressed",
 }
-HEALTH_STATUS_KEYWORDS = {
-    8002: ("injur", "wound", "bleed", "broken", "fractur", "missing leg", "missing eye"),
-    8001: ("sick", "ill", "disease", "infection", "discharge", "letharg", "emaciat", "unhealthy"),
-    8003: ("stress", "distress", "panting", "agitat"),
-    8000: ("healthy", "normal", "no visible", "no obvious", "good visible"),
+HEALTH_STATUS_PATTERNS = {
+    8002: (
+        r"\b(?:injur\w*|wound\w*|bleed\w*|blood\w*|broken|fractur\w*|"
+        r"missing\s+(?:leg|eye|foot|toe)|laceration\w*|limp\w*)\b"
+    ),
+    8001: (
+        r"\b(?:sick\w*|ill(?:ness)?|disease\w*|infect\w*|inflamm\w*|"
+        r"discharge\w*|letharg\w*|emaciat\w*|unhealthy|abnormal\w*|"
+        r"weak\w*|swollen|swelling|dehydrat\w*)\b"
+    ),
+    8003: r"\b(?:stress\w*|distress\w*|panting|agitat\w*)\b",
+    8000: r"\b(?:healthy|normal|good|alert|bright|vigorous)\b",
 }
+_HEALTH_NEGATION_RE = re.compile(
+    r"\b(?:no|not|without|never|free\s+of|absence\s+of|denies|denied|negative\s+for)\b",
+    re.I,
+)
+_NOT_HEALTHY_RE = re.compile(
+    r"\b(?:not|no\s+longer|isn't|is\s+not|appears\s+not)\s+(?:healthy|well|normal)\b",
+    re.I,
+)
+_HEALTH_CLAUSE_SPLIT_RE = re.compile(
+    r"[.;!?]+|,\s*(?=(?:but|however|although|yet)\b)", re.I
+)
 
 
 def _infer_health_status(description):
-    lowered = str(description or "").casefold()
-    for status in (8002, 8001, 8003, 8000):
-        if any(term in lowered for term in HEALTH_STATUS_KEYWORDS[status]):
+    """Infer an abnormal health status from positive (non-negated) wording.
+
+    The previous substring scan treated "No visible signs of injury..." as an
+    injury and "abnormal" as "normal". Split into clauses, ignore clauses that
+    contain a negation, and use word boundaries for the remaining evidence.
+    """
+    text = str(description or "").casefold()
+    if _NOT_HEALTHY_RE.search(text):
+        return 8001
+    clauses = _HEALTH_CLAUSE_SPLIT_RE.split(text)
+    positive = " ".join(
+        clause for clause in clauses if not _HEALTH_NEGATION_RE.search(clause)
+    )
+    for status in (8002, 8001, 8003):
+        if re.search(HEALTH_STATUS_PATTERNS[status], positive):
             return status
+    if re.search(HEALTH_STATUS_PATTERNS[8000], positive):
+        return 8000
     return None
 
 
@@ -1746,13 +1778,26 @@ def enforce_candidate_decision(
                 + " Program validation rejected a candidate-based decision without candidateRank."
             )
         elif not isinstance(rank, int) or isinstance(rank, bool) or not 1 <= rank <= candidate_limit:
-            raise ValueError(
-                f"Candidate-based decision requires candidateRank 1-{candidate_limit}."
+            # A malformed rank is a model error, not a reason to discard the
+            # whole report (which would also lose person/no_bird/thief flags).
+            # Degrade to reject_all and keep the bad rank for audit.
+            review["notes"] = (
+                (review.get("notes") or "")
+                + f" Program validation rejected candidateRank={rank!r}; expected 1-{candidate_limit}."
             )
+            decision = "reject_all"
+            review["decision"] = decision
+            review["candidateRank"] = None
         else:
             candidate = candidates[rank - 1]
     elif decision not in {"candidate", "genus", "family"} and rank is not None:
-        raise ValueError("reject_all/no_bird/thief must use candidateRank null.")
+        # Non-candidate decisions must not carry a rank. Ignore it instead of
+        # failing the whole review; originalCandidateRank keeps the audit.
+        review["notes"] = (
+            (review.get("notes") or "")
+            + f" Program validation ignored candidateRank={rank!r} for decision={decision}."
+        )
+        review["candidateRank"] = None
 
     support_count = sum(item.get("status") == "supports" for item in features)
     distinguishing_support_count = sum(
@@ -1802,6 +1847,9 @@ def enforce_candidate_decision(
         "distinguishingSupportCount": distinguishing_support_count,
         "diagnosticSupportCount": diagnostic_support_count,
         "colorSupportCount": color_support_count,
+        "unobservableCount": sum(
+            item.get("status") == "unobservable" for item in features
+        ),
         "headVisible": head_visible,
         "headComplete": head_complete,
         "conflictCount": conflict_count,
@@ -1819,6 +1867,21 @@ def enforce_candidate_decision(
     strict_pair_fields = evidence_policy["top1Top2StructuredFields"]
     relaxed_evidence = evidence_policy["relaxed"]
     local_quality_score = int(quality_score or 0)
+    # These evidence gates must hold in forced mode even when the caller asks
+    # the model not to answer Unknown. ``forceAllowsUnknown`` controls whether
+    # reject_all is an allowed final decision, not whether contradictions are
+    # safe to ignore.
+    forced_evidence_failed = bool(
+        force_candidate
+        and local_result
+        and (
+            (strict_pair_fields and review["evidenceValidation"]["unobservableCount"] >= 5)
+            or conflict_count > support_count
+            or (strict_pair_fields and diagnostic_support_count == 0
+                and not domestic_exception)
+            or (relaxed_evidence and support_count == 0)
+        )
+    )
     species_gate_failed = decision == "candidate" and (
         # 头部不可见、低质量、颜色单证据都不能支撑物种结论。
         not head_visible
@@ -1836,17 +1899,7 @@ def enforce_candidate_decision(
             )
         )
         or (
-            force_candidate
-            and local_result
-            and local_result.get("pipelineConfig", {}).get("reviewForceAllowsUnknown")
-            and (
-                (strict_pair_fields
-                 and sum(item.get("status") == "unobservable" for item in features) >= 5)
-                or conflict_count > support_count
-                or (strict_pair_fields and diagnostic_support_count == 0
-                    and not domestic_exception)
-                or (relaxed_evidence and support_count == 0)
-            )
+            forced_evidence_failed
         )
     )
     if species_gate_failed:
@@ -2009,10 +2062,13 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
     """Accept a model-proposed species outside the supplied candidate shortlist.
 
     Only used when ``openSetEscape.allowConfidentProposal`` is enabled. The
-    proposal must resolve to an AviList registry row and carry explicit visible
-    evidence plus at least one contradicted candidate rank; otherwise the first
-    pass result (usually reject_all) is kept. The accepted species is capped in
-    confidence and recorded under ``review.openSetProposal`` for audit.
+    proposal must resolve to an AviList registry row, pass the same visible
+    evidence safety gate as a normal candidate (head visible, conflicts not
+    exceeding supports, at least one species-specific support), and carry
+    non-empty unique evidence plus at least one contradicted candidate rank;
+    otherwise the first pass result (usually reject_all) is kept. The reported
+    confidence is kept as-is (there is no 0.5/0.4 cap) and the decision is
+    recorded under ``review.openSetProposal`` for audit.
 
     When ``proposal_maximum_rank`` is set, the proposed species must also sit
     within that local BioCLIP rank (rank map from the open-set candidate pool);
@@ -2035,7 +2091,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         "confirmationMode": "confident_proposal",
         "approved": False,
         "reason": "no_outside_proposal",
-        "geoFilterBypassed": bool(geo_filter_applied),
+        "geoFilterBypassed": False,
         "proposalMaximumBioCLIPRank": proposal_maximum_rank,
         "proposalMinimumConfidence": proposal_minimum_confidence,
         "vagrantMinimumEvidence": vagrant_minimum_features,
@@ -2067,15 +2123,67 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
     if int(quality_score or 0) < int(settings.get("proposalMinimumQuality", 50)):
         status["reason"] = "image_quality_below_proposal_threshold"
         return status
-    minimum_features = int(
+    # A confident proposal must not bypass the program's normal candidate
+    # safety gates. ``enforce_candidate_decision`` records these fields for
+    # every review; only enforce when present so direct unit callers that do
+    # not go through the VLM pipeline remain usable.
+    evidence_validation = review.get("evidenceValidation")
+    if isinstance(evidence_validation, dict):
+        observed = review.get("observedFeatures") or []
+        unobservable_count = sum(
+            isinstance(item, dict) and item.get("status") == "unobservable"
+            for item in observed
+        )
+        head_visible = bool(evidence_validation.get("headVisible"))
+        support_count = int(evidence_validation.get("supportCount") or 0)
+        conflict_count = int(evidence_validation.get("conflictCount") or 0)
+        diagnostic_support_count = int(
+            evidence_validation.get("diagnosticSupportCount") or 0
+        )
+        strict_pair_fields = review_evidence_policy(
+            True, candidate_slots
+        )["top1Top2StructuredFields"]
+        evidence_gate = {
+            "headVisible": head_visible,
+            "supportCount": support_count,
+            "conflictCount": conflict_count,
+            "diagnosticSupportCount": diagnostic_support_count,
+            "unobservableCount": int(unobservable_count),
+            "strictPairFields": bool(strict_pair_fields),
+            "minimumDiagnosticSupports": int(
+                settings.get("proposalMinimumDiagnosticSupports", 1)
+            ),
+            "passed": True,
+            "reason": None,
+        }
+        gate_reason = None
+        if not head_visible:
+            gate_reason = "head_not_visible"
+        elif conflict_count > support_count:
+            gate_reason = "conflicts_exceed_support"
+        elif diagnostic_support_count < evidence_gate["minimumDiagnosticSupports"]:
+            gate_reason = "no_species_specific_support"
+        elif strict_pair_fields and unobservable_count >= 5:
+            gate_reason = "too_many_unobservable_features"
+        elif not strict_pair_fields and support_count == 0:
+            gate_reason = "no_supporting_features"
+        evidence_gate["passed"] = gate_reason is None
+        evidence_gate["reason"] = gate_reason
+        status["evidenceGate"] = evidence_gate
+        if gate_reason is not None:
+            status["reason"] = "proposal_evidence_gate_failed"
+            for proposal in proposals[: int(settings.get("maximumProposals", 1))]:
+                status["rejections"].append({
+                    "scientificName": str(proposal.get("scientificName") or "").strip(),
+                    "reason": gate_reason,
+                    "rankScope": None,
+                })
+            return status
+    base_minimum_features = int(
         settings.get("proposalOverrideMinEvidence", 3)
         if overriding_candidate
         else settings.get("proposalMinimumVisibleFeatures", 2)
     )
-    if geo_filter_applied:
-        minimum_features = max(
-            minimum_features, int(settings.get("proposalGeoBypassMinEvidence", 3))
-        )
     existing_names = {
         " ".join(str(row.get("scientificName") or "").split()).casefold()
         for row in candidate_slots
@@ -2087,7 +2195,22 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         entry = resolve_species_entry(raw_name) or resolve_species_entry(
             proposal.get("commonName")
         )
-        evidence = list(proposal.get("observedFeatureEvidence") or [])
+        raw_evidence = proposal.get("observedFeatureEvidence")
+        if not isinstance(raw_evidence, list):
+            raw_evidence = []
+        evidence = []
+        seen_evidence = set()
+        evidence_invalid = False
+        for item in raw_evidence:
+            if not isinstance(item, str) or not item.strip():
+                evidence_invalid = True
+                continue
+            cleaned = " ".join(item.split())
+            key = cleaned.casefold()
+            if key in seen_evidence:
+                continue
+            seen_evidence.add(key)
+            evidence.append(cleaned)
         contradicted = list(proposal.get("contradictedCandidateRanks") or [])
         contradicted_ranks = {
             int(value)
@@ -2108,6 +2231,20 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         else:
             proposal_confidence = float(raw_proposal_confidence)
         rank_scope = "local_pool" if bio_clip_rank is not None else "vagrant"
+        # With the hard filter applied, a proposal is only a geographic bypass
+        # when it falls outside the local open-set pool (vagrant). A local
+        # species that merely sits outside the shortlist is not a bypass.
+        geo_filter_bypassed = bool(
+            geo_filter_applied and rank_scope == "vagrant"
+        )
+        minimum_features = base_minimum_features
+        if rank_scope == "vagrant":
+            minimum_features = max(minimum_features, vagrant_minimum_features)
+        if geo_filter_bypassed:
+            minimum_features = max(
+                minimum_features,
+                int(settings.get("proposalGeoBypassMinEvidence", 3)),
+            )
         if not raw_name:
             reason = "missing_scientific_name"
         elif entry is None:
@@ -2121,16 +2258,14 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             reason = "missing_or_invalid_proposal_confidence"
         elif proposal_confidence < proposal_minimum_confidence:
             reason = "proposal_confidence_below_threshold"
+        elif evidence_invalid:
+            reason = "empty_or_invalid_evidence"
         elif (
             rank_scope == "local_pool"
             and proposal_maximum_rank
             and int(bio_clip_rank) > int(proposal_maximum_rank)
         ):
             reason = "proposal_outside_bioclip_top_rank"
-        elif rank_scope == "vagrant" and len(evidence) < max(
-            minimum_features, vagrant_minimum_features
-        ):
-            reason = "insufficient_visible_feature_evidence"
         elif len(evidence) < minimum_features:
             reason = "insufficient_visible_feature_evidence"
         elif not contradicted:
@@ -2164,6 +2299,10 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
         review["originalDecision"] = review.get("originalDecision") or review.get("decision")
         review["decision"] = "candidate"
         review["selectedStableId"] = entry.get("stableId")
+        if overriding_candidate:
+            # candidateRank referred to the first-pass slot; the old slot is
+            # preserved in openSetProposal.overrodeCandidate.
+            review["candidateRank"] = None
         review["openSetProposal"] = {
             "scientificName": scientific_name,
             "commonName": common_name,
@@ -2174,7 +2313,8 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             "confidence": proposal_confidence,
             "bioCLIPRank": bio_clip_rank,
             "rankScope": rank_scope,
-            "geoFilterBypassed": bool(geo_filter_applied),
+            "geoFilterBypassed": geo_filter_bypassed,
+            "evidenceGate": copy.deepcopy(status.get("evidenceGate")),
             "overrodeCandidate": (
                 {
                     "rank": int(selected_rank),
@@ -2194,7 +2334,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
             )
             + (
                 " The proposal bypassed the hard geographic filter because the image contradicts the local avifauna."
-                if geo_filter_applied
+                if geo_filter_bypassed
                 else ""
             )
         )
@@ -2206,7 +2346,7 @@ def accept_confident_proposal(report, review, candidate_slots, quality_score, se
                 else "confident_proposal_accepted"
             ),
             "overrodeCandidate": bool(overriding_candidate),
-            "geoFilterBypassed": bool(geo_filter_applied),
+            "geoFilterBypassed": geo_filter_bypassed,
             "acceptedCandidate": {
                 "stableId": entry.get("stableId"),
                 "scientificName": scientific_name,

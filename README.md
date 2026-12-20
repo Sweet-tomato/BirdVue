@@ -46,13 +46,15 @@ bash start_audio.sh     # 音频，:8001
 - 健康：`GET /health/live`、`/health/ready`、`/health/state`
 - 鉴权：除 `/health*` 外需 `Authorization: Bearer $BIRD_API_KEY`
 
-## 当前行为（2026-11-24）
+## 当前行为（2026-12-20）
 
 - 单链路：每个事件只调用一次豆包；`openSetEscape.enabled=true`，在 Top5 外注入 1 个候选，不二次复核。
-- 本地直通：`margin(top1-top2) ≥ 0.05` 且无阻塞项时 `local_direct`；质量分门禁已废弃，`qualityScore` 仅作观测。
-- 地理先验：设备传 `location`（WGS84）时按 3° 网格**硬过滤候选池**（中国+北美 473 格），Top5 只排本地鸟种；未传、覆盖范围外或本地池 <20 种时中性回退为全量候选。豆包复核能看到坐标与过滤说明，若图像明显不是本地鸟（屏幕/远程画面、迷鸟）仍可在 `outsideCandidates` 提案，采纳后审计 `geoFilterBypassed`。
+- 复核策略：`BIRD_REVIEW_ENABLED=1`（生产默认）时 HTTP API 对每个事件**强制复核**；`review.defaultMode=auto` 与 `local_direct` 目前只被 CLI/`classify` 使用。`margin(top1-top2) ≥ 0.05` 且无阻塞项只写入 `local.risk`，不会跳过 API 的豆包调用；质量分门禁已废弃，`qualityScore` 仅作观测。
+- 地理先验：设备传 `location`（WGS84）时按地理网格**硬过滤候选池**（当前配置：中国 3° 293 格 + 北美 3° 180 格 + 美国 CONUS 1° 1455 格，重叠取最小面积），Top5 只排本地鸟种；未传、覆盖范围外、资产池或关联 registry 后的**有效本地池**小于 `minPoolSpecies`/`review.maxCandidates` 时中性回退为全量候选。豆包复核能看到坐标与过滤说明，若图像明显不是本地鸟（屏幕/远程画面、迷鸟）仍可在 `outsideCandidates` 提案，采纳后审计 `geoFilterBypassed`（仅本地池外 vagrant 提案为 true）。
 - 音频：独立服务，图片链路不读音频；当前未部署 systemd unit。
-- 持久化：`data/jobs/YYYY/MMDD/<requestId>/`，按 `BIRD_RETENTION_DAYS`（默认 30）清理。
+- 多帧：当前 `multiFrame.candidateFusion=score_mean`；普通鸟帧最多送 VLM 2 帧（主帧+最强另一帧），偷吃贼透传最多 3 帧。
+- 持久化：任务元数据默认 `memory`（1 小时 TTL），可选 `sqlite`/`redis` 只共享元数据；`data/jobs/YYYY/MMDD/<requestId>/` 按 `BIRD_RETENTION_DAYS`（默认 30 天）清理。重启不恢复未完成任务；超过 `BIRD_STALE_JOB_SECONDS`（默认 900 秒）未更新会被标为 `error`。
+- 交付：回调是进程内 best-effort，重启会丢；只依赖回调的业务方需保留轮询兜底。
 
 ## 硬件现实
 

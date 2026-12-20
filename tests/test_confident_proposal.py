@@ -2,6 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 
@@ -59,6 +60,19 @@ def review(decision="candidate", rank=1, proposal=None, features=None):
         "candidateRank": rank,
         "selectedStableId": SLOTS[rank - 1]["stableId"] if decision == "candidate" and rank else None,
         "notes": "",
+        # Normal reviews always carry these fields from enforce_candidate_decision.
+        "evidenceValidation": {
+            "headVisible": True,
+            "supportCount": 4,
+            "diagnosticSupportCount": 3,
+            "conflictCount": 0,
+        },
+        "observedFeatures": [
+            {"feature": "bill", "status": "supports"},
+            {"feature": "eye_ring", "status": "supports"},
+            {"feature": "crest", "status": "supports"},
+            {"feature": "body_color", "status": "supports"},
+        ],
     }
     if proposal is not None:
         proposal.setdefault("confidence", 0.9)
@@ -298,6 +312,103 @@ class ProposalRankGateTests(unittest.TestCase):
             "missing_or_invalid_proposal_confidence",
             [item["reason"] for item in status["rejections"]],
         )
+
+
+class ProposalEvidenceGateTests(unittest.TestCase):
+    """Confident proposals must not bypass the normal visible-evidence gate."""
+
+    GOULD = {
+        "scientificName": "Chloebia gouldiae", "commonName": "Gouldian Finch",
+        "stableId": "avibase-GOULD", "family": "Estrildidae",
+    }
+    JUNGLE = {
+        "scientificName": "Acridotheres fuscus", "commonName": "Jungle Myna",
+        "stableId": "avibase-JUNGLE", "family": "Sturnidae",
+    }
+
+    def setUp(self):
+        def resolve(name):
+            key = " ".join(str(name or "").split()).casefold()
+            for entry in (self.GOULD, self.JUNGLE):
+                if key in {
+                    entry["scientificName"].casefold(), entry["commonName"].casefold()
+                }:
+                    return entry
+            return None
+
+        self.patcher = mock.patch("bird_cli.resolve_species_entry", side_effect=resolve)
+        self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+
+    def proposal(self, **overrides):
+        payload = {
+            "scientificName": "Chloebia gouldiae", "commonName": "Gouldian Finch",
+            "confidence": 0.8,
+            "observedFeatureEvidence": ["red face", "blue nape", "green back"],
+            "contradictedCandidateRanks": [1, 2],
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_head_invisible_and_conflicting_proposals_are_rejected(self):
+        for validation, expected in (
+            ({"headVisible": False, "supportCount": 4, "diagnosticSupportCount": 3, "conflictCount": 0}, "head_not_visible"),
+            ({"headVisible": True, "supportCount": 1, "diagnosticSupportCount": 3, "conflictCount": 2}, "conflicts_exceed_support"),
+            ({"headVisible": True, "supportCount": 4, "diagnosticSupportCount": 0, "conflictCount": 0}, "no_species_specific_support"),
+        ):
+            with self.subTest(expected=expected):
+                rep = dict(REPORT, canIdentify=False, name="Unknown Bird", categories="Unknown")
+                rev = review("reject_all", None, self.proposal())
+                rev["evidenceValidation"] = validation
+                status = doubao_report.accept_confident_proposal(rep, rev, SLOTS, 95, SETTINGS)
+                self.assertFalse(status["approved"])
+                self.assertEqual(status["reason"], "proposal_evidence_gate_failed")
+                self.assertEqual(status["evidenceGate"]["reason"], expected)
+
+    def test_empty_or_duplicate_evidence_is_rejected(self):
+        rep = dict(REPORT, canIdentify=False, name="Unknown Bird", categories="Unknown")
+        rev = review("reject_all", None, self.proposal(
+            observedFeatureEvidence=["red face", "red face", ""],
+        ))
+        status = doubao_report.accept_confident_proposal(rep, rev, SLOTS, 95, SETTINGS)
+        self.assertFalse(status["approved"])
+        self.assertEqual(status["rejections"][0]["reason"], "empty_or_invalid_evidence")
+
+    def test_local_pool_proposal_is_not_a_geographic_bypass(self):
+        rep = dict(REPORT, canIdentify=False, name="Unknown Bird", categories="Unknown")
+        rev = review("reject_all", None, self.proposal())
+        status = doubao_report.accept_confident_proposal(
+            rep, rev, SLOTS, 95, SETTINGS, geo_filter_applied=True,
+            bioclip_rank_by_id={"avibase-GOULD": 8},
+        )
+        self.assertTrue(status["approved"])
+        self.assertEqual(status["acceptedCandidate"]["rankScope"], "local_pool")
+        self.assertFalse(status["geoFilterBypassed"])
+        self.assertFalse(rev["openSetProposal"]["geoFilterBypassed"])
+
+    def test_vagrant_proposal_under_geo_filter_is_marked_bypass(self):
+        rep = dict(REPORT, canIdentify=False, name="Unknown Bird", categories="Unknown")
+        rev = review("reject_all", None, self.proposal())
+        status = doubao_report.accept_confident_proposal(
+            rep, rev, SLOTS, 95, SETTINGS, geo_filter_applied=True,
+            bioclip_rank_by_id={},
+        )
+        self.assertTrue(status["approved"])
+        self.assertEqual(status["acceptedCandidate"]["rankScope"], "vagrant")
+        self.assertTrue(status["geoFilterBypassed"])
+        self.assertTrue(rev["openSetProposal"]["geoFilterBypassed"])
+
+    def test_override_clears_candidate_rank_but_keeps_original_in_audit(self):
+        rep = dict(REPORT)
+        rev = review("candidate", 1, self.proposal(
+            scientificName="Acridotheres fuscus", commonName="Jungle Myna",
+            contradictedCandidateRanks=[1],
+        ))
+        status = doubao_report.accept_confident_proposal(rep, rev, SLOTS, 95, SETTINGS)
+        self.assertTrue(status["approved"])
+        self.assertIsNone(rev["candidateRank"])
+        self.assertEqual(rev["openSetProposal"]["overrodeCandidate"]["rank"], 1)
+        self.assertEqual(rev["openSetProposal"]["overrodeCandidate"]["stableId"], SLOTS[0]["stableId"])
 
 
 if __name__ == "__main__":

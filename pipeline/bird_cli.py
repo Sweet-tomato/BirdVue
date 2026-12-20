@@ -1062,7 +1062,9 @@ def _cached_focus(image_path, frame_detections):
     if not frame_detections:
         return None, None, False
     entry = frame_detections.get(str(Path(image_path).resolve()))
-    if not entry:
+    if not isinstance(entry, dict) or entry.get("focusMeta") is None:
+        # A missing/partial cache entry must fall back to a real detection, not
+        # hand focusMeta=None to local_quality_score (AttributeError).
         return None, None, False
     return entry.get("focus"), entry.get("focusMeta"), True
 
@@ -1421,33 +1423,62 @@ def _apply_geographic_hard_filter(runtime, view_scores, observation, config):
         valid_taxonomy_indices = model._valid_taxonomy_indices
         row_count = int(np.asarray(baseline_global_scores).shape[0])
         tax_mask = np.zeros(row_count, dtype=bool)
+        allowed_registry_ids = set()
         for index in valid_taxonomy_indices:
             item = taxonomy_by_index.get(int(index))
             if item and str(item.get("stableId")) in geo_filter_ids:
                 tax_mask[int(index)] = True
+                allowed_registry_ids.add(str(item.get("stableId")))
+        supplemental_ids = {
+            str(item.get("stableId"))
+            for item in (model._supplemental_registry.get("species") or [])
+            if str(item.get("stableId")) in geo_filter_ids
+        }
         supplemental_mask = np.asarray([
             str(item.get("stableId")) in geo_filter_ids
             for item in (model._supplemental_registry.get("species") or [])
         ], dtype=bool)
-        baseline_global_scores = np.where(tax_mask, baseline_global_scores, -1.0)
-        original_scores = np.where(tax_mask, original_scores, -1.0)
-        if focus_scores is not None:
-            focus_scores = np.where(tax_mask, focus_scores, -1.0)
-        baseline_supplemental_scores = np.where(
-            supplemental_mask, baseline_supplemental_scores, -1.0
+        effective_pool = len(allowed_registry_ids | supplemental_ids)
+        min_effective = max(
+            int((config.get("geographicPrior") or {}).get("minPoolSpecies", 20)),
+            int((config.get("review") or {}).get("maxCandidates", 5)),
         )
-        supplemental_original_scores = np.where(
-            supplemental_mask, supplemental_original_scores, -1.0
-        )
-        if supplemental_focus_scores is not None:
-            supplemental_focus_scores = np.where(
-                supplemental_mask, supplemental_focus_scores, -1.0
+        geo_filter_status.update({
+            "maskedSpecies": int(len(valid_taxonomy_indices) - int(tax_mask.sum())),
+            "allowedInRegistry": int(tax_mask.sum()),
+            "supplementalAllowed": int(supplemental_mask.sum()),
+            "effectivePoolSpecies": int(effective_pool),
+        })
+        if effective_pool < min_effective:
+            # The asset had enough raw ids, but after joining them to the
+            # model registries fewer than minPoolSpecies species are usable.
+            # Keep the full taxonomy rather than ranking -1.0 sentinels.
+            geo_filter_status.update({
+                "applied": False,
+                "reason": "effective_pool_too_small",
+                "hardFiltering": False,
+            })
+            geo_filter_ids = None
+        else:
+            geo_filter_status.update({
+                "applied": True,
+                "reason": "hard_filter",
+                "hardFiltering": True,
+            })
+            baseline_global_scores = np.where(tax_mask, baseline_global_scores, -1.0)
+            original_scores = np.where(tax_mask, original_scores, -1.0)
+            if focus_scores is not None:
+                focus_scores = np.where(tax_mask, focus_scores, -1.0)
+            baseline_supplemental_scores = np.where(
+                supplemental_mask, baseline_supplemental_scores, -1.0
             )
-        geo_filter_status["maskedSpecies"] = int(
-            len(valid_taxonomy_indices) - int(tax_mask.sum())
-        )
-        geo_filter_status["allowedInRegistry"] = int(tax_mask.sum())
-        geo_filter_status["supplementalAllowed"] = int(supplemental_mask.sum())
+            supplemental_original_scores = np.where(
+                supplemental_mask, supplemental_original_scores, -1.0
+            )
+            if supplemental_focus_scores is not None:
+                supplemental_focus_scores = np.where(
+                    supplemental_mask, supplemental_focus_scores, -1.0
+                )
 
     return (
         _ViewScores(
@@ -1757,7 +1788,7 @@ def _merge_candidates(candidate_sets, config):
     )
 
 
-def _build_open_set_pool(runtime, config, fine_grained, merge_mode):
+def _build_open_set_pool(runtime, config, fine_grained, merge_mode, geo_filter=None):
     """开放集候选池：启用开放集跳出时，取更大的候选范围供大模型提出候选之外的物种。"""
     model = runtime[1]
     global_scores, supplemental_scores = fine_grained.global_scores, fine_grained.supplemental_scores
@@ -1789,6 +1820,22 @@ def _build_open_set_pool(runtime, config, fine_grained, merge_mode):
             if merge_mode == "unified_score_topk"
             else primary_open_set_rows
         )
+        allowed_ids = (
+            getattr(geo_filter, "allowed_species_ids", None)
+            if geo_filter is not None else None
+        )
+        if allowed_ids is not None:
+            # Hard geographic filter: masked rows must not occupy ranks in the
+            # open-set pool (otherwise a non-local species could be treated as
+            # a local top-10 proposal, and a local species' rank would be
+            # diluted by -1.0 sentinels).
+            open_set_pool = [
+                {**row, "rank": index}
+                for index, row in enumerate(
+                    (row for row in open_set_pool if row.get("stableId") in allowed_ids),
+                    1,
+                )
+            ]
 
     return _OpenSetCandidatePool(settings=open_set_config, pool=open_set_pool)
 
@@ -1834,21 +1881,40 @@ def _select_review_shortlist(runtime, config, observation, candidate_sets, merge
             geo_primary, geo_supplemental if merge_mode == "unified_score_topk" else [],
             score_key="adjustedSimilarity", limit=review_max_candidates,
         )
+    hard_applied = bool(geo_filter_status.get("applied"))
+    if hard_applied:
+        # ``geographic_support`` reports the soft-bonus path (applied=false when
+        # maxBonus=0). A hard filter is the primary geographic mechanism now,
+        # so its status must not be merged as a contradictory "soft, not
+        # applied, but hardFiltering=true" object.
+        geo_status.update({
+            "applied": True,
+            "reason": "hard_filter",
+            "mode": "review_retrieval_hard_filter",
+        })
+    elif geo_filter_status.get("reason") in {
+        "effective_pool_too_small", "pool_too_small",
+    }:
+        geo_status["reason"] = geo_filter_status["reason"]
+    if geo_filter_status.get("filterMode") == "hard":
+        geo_status["mode"] = "review_retrieval_hard_filter"
     geo_status["retrievalScope"] = (
-        "global_candidates" if geo_filter_status.get("applied") else "review_shortlist_only"
+        "global_candidates" if hard_applied else "review_shortlist_only"
     )
-    geo_status["visualScoresUnchanged"] = not bool(geo_filter_status.get("applied"))
+    geo_status["visualScoresUnchanged"] = not hard_applied
     geo_status["filterMode"] = geo_filter_status.get("filterMode")
     geo_status["filter"] = {
-        "applied": bool(geo_filter_status.get("applied")),
+        "applied": hard_applied,
         "reason": geo_filter_status.get("reason"),
         "cellId": geo_filter_status.get("cellId"),
         "poolSpecies": geo_filter_status.get("poolSpecies"),
         "minPoolSpecies": geo_filter_status.get("minPoolSpecies"),
         "maskedSpecies": geo_filter_status.get("maskedSpecies"),
         "allowedInRegistry": geo_filter_status.get("allowedInRegistry"),
+        "supplementalAllowed": geo_filter_status.get("supplementalAllowed"),
+        "effectivePoolSpecies": geo_filter_status.get("effectivePoolSpecies"),
     }
-    geo_status["hardFiltering"] = bool(geo_filter_status.get("applied"))
+    geo_status["hardFiltering"] = hard_applied
 
     return _ReviewShortlist(
         review_max_candidates=review_max_candidates,
@@ -2083,10 +2149,11 @@ def _assemble_local_result(
         "latencyMs": round((time.perf_counter() - started) * 1000),
     }
     finalize_local_candidate(local_result, provisional_candidate, config)
-    if len(frame_embeddings) > 1:
+    if len(frame_focus) > 1:
         local_result["frameFusion"] = {
             "mode": fusion_mode,
-            "frames": len(frame_embeddings),
+            "frames": len(frame_focus),
+            "embeddedFrames": len(frame_embeddings),
             "extraFrames": [str(path) for path in extra_frames if path is not None],
         }
     return local_result, original, focus
@@ -2118,7 +2185,9 @@ def analyze_local(image_path, runtime, region=None, use_crop=True,
     prototype = _retrieve_prototype_candidates(runtime, encoding, fusion, geo_filter)
     candidate_sets = _build_candidate_sets(runtime, region, config, view_scores, fine_grained)
     merged = _merge_candidates(candidate_sets, config)
-    open_set = _build_open_set_pool(runtime, config, fine_grained, merged.merge_mode)
+    open_set = _build_open_set_pool(
+        runtime, config, fine_grained, merged.merge_mode, geo_filter=geo_filter
+    )
     shortlist = _select_review_shortlist(
         runtime, config, observation, candidate_sets, merged, fine_grained, geo_filter
     )
@@ -2171,6 +2240,8 @@ def _event_vlm_inputs(config, image_path, extra_frames, frame_gate, local_result
         and extra_frames
         and frame_gate.get("indexes")
     ):
+        # The VLM sees only the primary original/focus pair in this path.
+        frame_gate["sentIndexes"] = [0]
         return None, []
     from PIL import Image, ImageOps
 
@@ -2182,6 +2253,9 @@ def _event_vlm_inputs(config, image_path, extra_frames, frame_gate, local_result
         (local_result.get("frameFocus") or []),
         frame_gate.get("reason"),
     )
+    # ``primaryFrameIndex`` is 1-based over what the VLM actually saw, which
+    # can be a gated subset (e.g. [0, 2]) rather than the full frame_order.
+    frame_gate["sentIndexes"] = list(selected)
     frame_focus = (local_result.get("frameFocus") or [])
     images = []
     for index in selected:

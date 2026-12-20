@@ -24,7 +24,8 @@ class BoundarySecurityTest(unittest.TestCase):
     def test_authorize_uses_constant_time_compare(self):
         with mock.patch.object(_common.hmac, "compare_digest", return_value=True) as compare:
             _common.authorize("Bearer secret", "secret")
-        compare.assert_called_once_with("Bearer secret", "Bearer secret")
+        # UTF-8 bytes keep compare_digest total and avoid TypeError on non-ASCII headers.
+        compare.assert_called_once_with(b"Bearer secret", b"Bearer secret")
 
         with mock.patch.object(_common.hmac, "compare_digest", return_value=False):
             with self.assertRaises(HTTPException) as ctx:

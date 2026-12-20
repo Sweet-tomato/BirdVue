@@ -3,6 +3,19 @@
 > 历史迭代版本不再保留本地副本，完整代码与演进过程以本仓库 git 提交历史为准。
 > 追溯方式：`git log --oneline`、`git show <commit>`、`git log -p -- <path>`。
 
+## 2026-12-20 逻辑/架构审计修复（文档对齐 + 关键边界）
+
+背景：对识别主链路、异步任务、回调、音频服务与文档做一次只读审计，并用不依赖模型权重的最小用例复现问题。完整审查与 case 矩阵见 `audit/2026-12-19-code-architecture-review.md`、`audit/2026-12-19-edge-cases.md`。
+
+- 任务生命周期：`filtered` 纳入终态；新增独立 `_reap_loop`（默认 60 秒）与 `BIRD_STALE_JOB_SECONDS`（默认 900），与 `BIRD_JOB_TTL_SECONDS` 分离；`_cleanup_jobs` 只删除终态任务；启动 reap 不再等满 1 小时；`_worker` 的 store 读取移入 try/finally，读失败不再杀死 worker。
+- 音频服务：`BIRD_PERSIST_ENABLED=0` 时下载前建目录；补鉴权中间件（401 优先于 body 422，`/docs`/`/openapi.json` 同图片服务）；解码失败返回 400 `invalid_audio`；`BIRD_RETENTION_DAYS<=0` 与图片一致表示禁用清理；`start_audio.sh` 不再硬编码 `/root/venv/bin/uvicorn`。
+- BirdNET 适配：按官方 v2.4 `ScientificName_CommonName` 解析标签；默认 `requireTaxonomyMatch=true` 过滤 Dog/Engine 等非鸟类别；解码前按 `maxSeconds` 限帧，避免压缩音频展开占满内存。
+- 安全：非 ASCII `Authorization` 返回 401 而非 500；请求头脱敏覆盖 `X-ApiKey`/`X-AccessToken`/`X-Forwarded-Authorization` 等连写/转发形式；SSRF 显式拒绝 NAT64/6to4/Teredo 前缀；`start_service.sh` 阻止 `BIRD_WORKERS>1` + `memory` 后端启动。
+- 识别逻辑：地理硬过滤改用有效 registry 池校验，`effectivePoolSpecies` 不足时中性回退；open-set pool 只保留本地物种并重排 rank；`meta.geographicPrior` 合并为一致的 hard 状态并暴露 `filter`/`filterMode`；修复 `primaryFrameIndex` 在 gated 子集下映射到未送审帧的问题；`_cached_focus` 缺 `focusMeta` 时回退重新检测；`frameFusion` 在 `primary_frame` 也输出。
+- VLM/输出过滤：健康描述改为否定感知 + 词边界，`No visible signs of injury...` 不再被判 8002；confident proposal 复用头可见/冲突/诊断支持门，证据去重非空，`geoFilterBypassed` 仅对 vagrant 提案为 true，override 后清空 `review.candidateRank`；非候选带 rank、越界 rank 改为降级/忽略而非整条 uncertain；`forceAllowsUnknown=false` 不再删除冲突门；非鸟词按词边界匹配，registry 不可用时保持中性；open-set 豁免收窄到置信度；Unknown 缺 confidence 清名；`visualConsensusGuard` 兼容 `acceptedCandidate`。
+- 契约与文档：`_final_result` 增加 `meta.openSetEscape`、`meta.review.animalType/openSetProposal`；同步/轮询 `中间结果` 与回调差异写入 API.md；重写 API.md 的 outputFilter/frameGate/地理覆盖/提案阈值/多帧/持久化/音频章节；STATE_MACHINE/README/PRODUCTION/config note/service.env.example 与当前配置对齐；CHANGELOG 补记 12-17/12-18 的演进。
+- 新增测试：`test_audio_contract.py`、`test_api_hardening.py`、`test_geographic_hard_filter.py`、`test_vlm_contract_hardening.py`，并扩展 `test_state_store.py`、`test_api_contract.py`、`test_report_completion.py`、`test_output_filter.py`、`test_confident_proposal.py`。完整命令与结果见审计报告；模型资产仍缺失，相关 13 项提案测试保持 skip。
+
 ## 2026-12-18 拆分 analyze_local 并为中间结果增加中文说明
 
 - 将 `analyze_local` 拆成按阶段函数，保持判定逻辑与最终报告不变。

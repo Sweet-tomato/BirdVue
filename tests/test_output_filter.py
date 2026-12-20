@@ -1,10 +1,11 @@
-﻿"""Output quality filter contract tests (no model / no network)."""
+"""Output quality filter contract tests (no model / no network)."""
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 
+import output_filter  # noqa: E402
 from output_filter import clean_result_species_name, dirty_result_reasons  # noqa: E402
 
 SETTINGS = {
@@ -150,6 +151,47 @@ class OutputFilterTests(unittest.TestCase):
         }
         self.assertEqual(dirty_result_reasons(payload, settings, resolver), [])
 
+    def test_animal_word_substrings_do_not_require_registry(self):
+        # "cat" in Cattle/Catbird, "snake" in Snakebird, "mouse" in Mousebird
+        # are not whole tokens; an unavailable registry must stay neutral.
+        unavailable = lambda name: output_filter.RESOLVER_UNAVAILABLE
+        for name in ("Cattle Egret", "Gray Catbird", "Snakebird", "Mousebird"):
+            payload = result(name, 0.9)
+            self.assertEqual(
+                dirty_result_reasons(payload, SETTINGS, unavailable), [], name
+            )
+
+    def test_registry_unavailable_keeps_non_generic_name(self):
+        payload = result("Cattle Egret", 0.9)
+        self.assertEqual(
+            dirty_result_reasons(
+                payload, SETTINGS, lambda name: output_filter.RESOLVER_UNAVAILABLE
+            ),
+            [],
+        )
+
+    def test_open_set_exemption_is_limited_to_confidence(self):
+        payload = result(
+            "Snake", 0.9,
+            meta={"decisionSource": "doubao_open_set_escape_review"},
+        )
+        self.assertEqual(
+            [item["rule"] for item in dirty_result_reasons(payload, SETTINGS, resolver)],
+            ["non_bird_name"],
+        )
+
+    def test_real_bird_with_animal_flag_uses_species_rule(self):
+        payload = result("Squirrel Cuckoo", 0.4, squirrel=True)
+        self.assertEqual(
+            [item["rule"] for item in dirty_result_reasons(payload, SETTINGS, resolver)],
+            ["low_confidence_species"],
+        )
+
+    def test_unknown_missing_confidence_is_cleared(self):
+        payload = result("Unknown Bird", None)
+        self.assertEqual(dirty_result_reasons(payload, SETTINGS, resolver), [])
+        clean_result_species_name(payload, SETTINGS)
+        self.assertEqual(payload["report"]["name"], "")
+
 if __name__ == "__main__":
     unittest.main()
-

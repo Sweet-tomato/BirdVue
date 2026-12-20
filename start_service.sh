@@ -22,6 +22,13 @@ for env_file in "${XDG_CONFIG_HOME:-$HOME/.config}/bird-service/service.env" con
   fi
 done
 
+# The job queue is process-local. With more than one uvicorn worker, a job
+# created in worker A is not visible to worker B unless metadata is shared.
+if [ "${BIRD_WORKERS:-1}" -gt 1 ] && [ "${BIRD_STATE_BACKEND:-memory}" = "memory" ]; then
+  echo "BIRD_WORKERS>1 requires BIRD_STATE_BACKEND=sqlite or redis" >&2
+  exit 1
+fi
+
 # Safe defaults for the current endpoint/model; server can override.
 export OPENAI_BASE_URL1="${OPENAI_BASE_URL1:-https://ark.cn-beijing.volces.com/api/v3}"
 export OPENAI_VLM_MODEL1="${OPENAI_VLM_MODEL1:-doubao-seed-2-0-lite-260428}"

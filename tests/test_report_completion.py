@@ -70,6 +70,29 @@ class ReportCompletionTests(unittest.TestCase):
         ))
         self.assertEqual(report["healthStatus"], 8001)
 
+    def test_health_status_ignores_negated_injury_wording(self):
+        # This is the exact normal description used by the API example.
+        report = doubao_report.complete_report(dict(
+            MODEL_REPORT, healthStatus=8000, healthIssues=[],
+            healthDescription="No visible signs of injury, sickness, or distress.",
+        ))
+        self.assertEqual(report["healthStatus"], 8000)
+        self.assertEqual(report["healthIssues"], [])
+
+    def test_health_status_does_not_match_abnormal_as_normal(self):
+        report = doubao_report.complete_report(dict(
+            MODEL_REPORT, healthStatus=8001, healthIssues=[],
+            healthDescription="The bird shows abnormal posture and is not healthy.",
+        ))
+        self.assertEqual(report["healthStatus"], 8001)
+
+    def test_health_status_handles_negated_clause_then_positive_injury(self):
+        report = doubao_report.complete_report(dict(
+            MODEL_REPORT, healthStatus=8000, healthIssues=[],
+            healthDescription="No signs of injury, but the bird has an injured leg.",
+        ))
+        self.assertEqual(report["healthStatus"], 8002)
+
     def test_review_schema_has_thief_decision_and_animal_type(self):
         schema = doubao_report.review_schema(80)
         self.assertIn("thief", schema["properties"]["review"]["properties"]["decision"]["enum"])

@@ -136,11 +136,14 @@
     "proposalMinimumConfidence": 0.45,
     "proposalOverrideCandidate": true,
     "proposalOverrideMinEvidence": 3,
+    "proposalVagrantMinEvidence": 3,
     "proposalGeoBypassMinEvidence": 3,
     "proposalMaximumBioCLIPRank": 10,
+    "maximumProposals": 1,
+    "proposalMinimumDiagnosticSupports": 1,
     "prototypeMaximumRank": 1,
     "prototypeMinimumSimilarity": 0.75,
-    "note": "Single call per event. When the review model is confident and the visible evidence contradicts every supplied candidate, it may name one species outside the shortlist (outsideCandidates); the program resolves that name against AviList and only then returns it, with the model-reported confidence kept unchanged. The proposed species must fall inside the local BioCLIP Top proposalMaximumBioCLIPRank (10); rank is looked up in the open-set candidate pool and proposals outside it are rejected with proposal_outside_bioclip_top_rank. With proposalOverrideCandidate the proposal may also replace a first-pass candidate when it names that candidate's rank as contradicted, carries at least proposalOverrideMinEvidence visible evidence, and shares the candidate's family; confidence is then kept as reported. When the hard geographic filter restricted the candidate pool, the model still sees the device coordinates and may bypass the filter with a non-local species if it provides at least proposalGeoBypassMinEvidence visible evidence; the decision is audited as geoFilterBypassed. Candidate-pool escapes and API contract are otherwise unchanged."
+    "note": "Single call per event. When the review model is confident and the visible evidence contradicts every supplied candidate, it may name one species outside the shortlist (outsideCandidates); the program resolves that name against AviList and only then returns it, with the model-reported confidence kept unchanged (no 0.5/0.4 cap). A proposal must pass the same visible-evidence gate as a normal candidate (head visible, conflicts <= supports, at least proposalMinimumDiagnosticSupports species-specific support, non-empty unique evidence). For species inside the local open-set pool, rank is checked against proposalMaximumBioCLIPRank (10); species outside the pool use the vagrant path (not rank-gated, requires proposalVagrantMinEvidence=3 evidence). The open-set pool is filtered to the hard geographic local pool, so non-local species are vagrant, not local_pool. geoFilterBypassed is true only for a vagrant proposal when the hard filter was applied. With proposalOverrideCandidate the proposal may replace a first-pass candidate when it contradicts that candidate's rank, carries proposalOverrideMinEvidence visible evidence, and shares the candidate's family; review.candidateRank is cleared and the old rank is kept in openSetProposal.overrodeCandidate."
   },
   "experimentalClassifierHead": {
     "enabled": false,
@@ -149,7 +152,7 @@
   "multiFrame": {
     "candidateFusion": "score_mean",
     "sendAllFramesToVlm": true,
-    "note": "Three consecutive frames of one camera event; candidates fused by score_mean, all three images sent to Doubao."
+    "note": "Three consecutive frames of one camera event; text baseline candidates are fused by score_mean. The frame gate sends at most two bird frames (best + strongest other) to Doubao; intruder passthrough sends all frames (max three). Prototype retrieval still uses the max-fused embedding and scene routing uses the primary frame."
   },
   "visualConsensusGuard": {
     "enabled": false,
@@ -179,7 +182,8 @@
     "topK": 5,
     "sensitivity": 1.0,
     "numThreads": 2,
-    "note": "Standalone audio service (api/bird_audio_service.py, port 8001). Image pipeline does not read audio. Noise gate uses YAMNet (human/pet/vehicle/wind/media) plus spectral checks."
+    "requireTaxonomyMatch": true,
+    "note": "Standalone audio service (api/bird_audio_service.py, port 8001). Image pipeline does not read audio. Noise gate uses YAMNet (human/pet/vehicle/wind/media) plus spectral checks. BirdNET v2.4 labels are ScientificName_CommonName and include non-bird classes; requireTaxonomyMatch=true filters to AviList-mapped bird species by default. Audio longer than maxSeconds is truncated before decode."
   },
   "textOverrides": {
     "enabled": true,

@@ -16,12 +16,21 @@ import urllib.request
 
 from fastapi import HTTPException
 
+_NAT64_NETWORKS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+
 
 def authorize(authorization: str | None, api_key: str) -> None:
     if not api_key:
         return
     expected = "Bearer " + api_key
-    if not hmac.compare_digest(str(authorization or ""), expected):
+    # compare_digest raises TypeError for non-ASCII str values; compare the
+    # UTF-8 bytes instead so a malformed header is a clean 401, not a 500.
+    if not hmac.compare_digest(
+        str(authorization or "").encode("utf-8"), expected.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -96,6 +105,19 @@ def normalize_location(payload):
     return None
 
 
+def redact_url(url: str) -> str:
+    """Strip query/fragment credentials before logging or persisting a URL."""
+    try:
+        parts = urllib.parse.urlsplit(str(url))
+        query = "REDACTED" if parts.query else ""
+        fragment = "REDACTED" if parts.fragment else ""
+        return urllib.parse.urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, query, fragment)
+        )
+    except (TypeError, ValueError):
+        return "[invalid-url]"
+
+
 def resolve_public_ip(url: str, resource: str) -> str:
     """解析并校验公网 IP；返回后续连接必须固定的 IP，防 DNS rebinding。"""
     parsed = urllib.parse.urlparse(url)
@@ -107,6 +129,14 @@ def resolve_public_ip(url: str, resource: str) -> str:
         raise HTTPException(status_code=400, detail=f"unresolvable_{resource}_host")
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
+        # ``is_global`` alone accepts NAT64/6to4/Teredo addresses that embed an
+        # IPv4 destination; reject those transition prefixes explicitly.
+        if isinstance(address, ipaddress.IPv6Address) and (
+            any(address in network for network in _NAT64_NETWORKS)
+            or address.sixtofour is not None
+            or address.teredo is not None
+        ):
+            continue
         if address.is_global:
             return str(address)
     raise HTTPException(status_code=400, detail=f"private_{resource}_host_not_allowed")

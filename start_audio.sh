@@ -16,7 +16,7 @@ for env_file in "${XDG_CONFIG_HOME:-$HOME/.config}/bird-service/service.env" con
   fi
 done
 
-exec /root/venv/bin/uvicorn api.bird_audio_service:app \
+exec "${BIRD_UVICORN:-uvicorn}" api.bird_audio_service:app \
   --host "${BIRD_AUDIO_HOST:-0.0.0.0}" \
   --port "${BIRD_AUDIO_PORT:-8001}" \
   --workers 1 \

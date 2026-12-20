@@ -54,8 +54,8 @@ class FinalResultEnvelopeTest(unittest.TestCase):
                 "scientificName", "commonName", "confidence", "report", "meta"]
     META_KEYS = ["decisionSource", "reviewMode", "reviewTrigger", "latencyMs",
                  "qualityScore", "localQualityScore", "sceneRoute", "frameGate",
-                 "top5", "review", "traits", "geographicPrior", "knowledgeGraph",
-                 "usage", "vlmStatus", "error"]
+                 "top5", "review", "traits", "geographicPrior", "openSetEscape",
+                 "knowledgeGraph", "usage", "vlmStatus", "error"]
 
     def build(self):
         report = {key: key for key in REQUIRED_FIELDS}
@@ -145,6 +145,48 @@ class FinalResultEnvelopeTest(unittest.TestCase):
             "cellId": "W114_S21", "supportedSpeciesCount": 12,
         })
         self.assertIsNone(api._geographic_summary(None))
+
+    def test_open_set_audit_survives_final_result(self):
+        output = {
+            "report": {"name": "Gouldian Finch", "confidence": 0.9},
+            "meta": {
+                "local": {},
+                "doubao": {
+                    "openSetEscape": {
+                        "enabled": True, "approved": True,
+                        "reason": "confident_proposal_accepted",
+                        "confirmationMode": "single_pass_shortlist",
+                        "geoFilterBypassed": True,
+                    },
+                    "review": {
+                        "decision": "candidate", "candidateRank": 1,
+                        "animalType": None,
+                        "openSetProposal": {
+                            "geoFilterBypassed": True,
+                            "scientificName": "Chloebia gouldiae",
+                        },
+                    },
+                },
+            },
+        }
+        result = api._final_result(output, request_id="rid")
+        self.assertTrue(result["meta"]["openSetEscape"]["geoFilterBypassed"])
+        self.assertTrue(result["meta"]["review"]["openSetProposal"]["geoFilterBypassed"])
+        self.assertIn("animalType", result["meta"]["review"])
+
+    def test_primary_frame_maps_through_gated_subset(self):
+        output = {"report": {}, "meta": {"doubao": {"review": {"primaryFrameIndex": 2}}}}
+        result = api._final_result(
+            output, request_id="rid", frame_order=[1, 0, 2],
+            best_index=1, sent_indexes=[0, 2],
+        )
+        self.assertEqual(result["report"]["bestImageIndex"], 2)
+        output["meta"]["doubao"]["review"]["primaryFrameIndex"] = 1
+        result = api._final_result(
+            output, request_id="rid", frame_order=[1, 0, 2],
+            best_index=1, sent_indexes=[0, 2],
+        )
+        self.assertEqual(result["report"]["bestImageIndex"], 1)
 
 
 class ReviewCandidateTest(unittest.TestCase):

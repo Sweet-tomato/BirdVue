@@ -109,8 +109,14 @@ def apply_visual_consensus_guard(report, doubao_meta, local_result, config):
         status["reason"] = "review_not_species_candidate"
         return report, doubao_meta, status
     escape = doubao_meta.get("openSetEscape") or {}
+    accepted_rows = list(escape.get("acceptedCandidates") or [])
+    single_accepted = escape.get("acceptedCandidate")
+    if isinstance(single_accepted, dict):
+        # confident-proposal status uses acceptedCandidate (singular);
+        # single-pass status uses acceptedCandidates (plural).
+        accepted_rows.append(single_accepted)
     accepted_escape_ids = {
-        row.get("stableId") for row in escape.get("acceptedCandidates") or []
+        row.get("stableId") for row in accepted_rows if isinstance(row, dict)
     }
     if (
         bool((config.get("openSetEscape") or {}).get("enabled", False))
