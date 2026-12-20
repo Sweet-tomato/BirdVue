@@ -198,6 +198,14 @@
     "lowScoreFocusWeight": 0.25,
     "note": "2026-12-20: based on the 184-frame stratified audit of 2026-12-19 production frames. The detector multipleBirds flag had 5.6% precision (2/36), so crop-only BioCLIP fusion is disabled when enabled=true; low/mid-score crops are down-weighted because their usable rates were 37.8%/54.8% versus 90.3% at score >= 0.35. Set enabled=false (or multipleBirdsUseFocusOnly=true and weights 0.65/0.55/0.55) to return to the pre-2026-12-20 behavior without a code rollback. End-to-end species accuracy has not yet been A/B validated."
   },
+  "boxVerifier": {
+    "enabled": false,
+    "checkpointFile": "../models/box-verifier/verifier_mlp.pt",
+    "rejectThreshold": 0.6,
+    "contextPadding": 0.15,
+    "maximumCandidatesPerPass": 8,
+    "note": "2026-12-20: bird/non-bird verifier for YOLOX candidate boxes (frozen ResNet18 + MLP, OOF AUC 0.9867 on 256 boxes / 131 events). When enabled, a candidate crop whose non-bird probability is >= rejectThreshold is dropped before the primary box is chosen, so model.detectionThreshold can stay low without letting perch/leaf boxes through. Disabled by default: deployment of this code alone changes nothing. If torch, torchvision or the checkpoint is unavailable the verifier stays off (detection unchanged). On the 2026-12-20 samples it still rejected true flight/partial-bird boxes (e.g. 427f4bdd), so retrain with those positives before enabling in production."
+  },
   "frameGate": {
     "enabled": true,
     "minimumFrameScore": 0.05,
