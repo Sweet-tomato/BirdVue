@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "pipeline" / "bird_cli.py"
-WANTED = {"positions", "overlap", "primary_detection", "count_distinct_detections", "detect_bird"}
+WANTED = {"positions", "overlap", "primary_detection", "count_distinct_detections",
+          "detect_bird", "_active_box_verifier", "_verified_candidates"}
 
 
 class FakeTile:
@@ -50,6 +51,7 @@ def load_namespace(dedup: bool, image_size=(640, 480)) -> dict:
         "NMS_THRESHOLD": 0.45,
         "BIRD_CLASS_ID": 14,
         "DETECT_DEDUP": dedup,
+        "_BOX_VERIFIER": None,  # box verifier off: detection output must be unchanged
         "calls": [],
         "final_candidates": [],
     }

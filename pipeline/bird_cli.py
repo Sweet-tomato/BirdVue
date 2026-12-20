@@ -23,6 +23,7 @@ from single_image_fine_grained import (
 from species_identification_cards import resolve_card_settings
 from knowledge_graph_runtime import resolve_knowledge_graph_settings
 
+from box_verifier import load_box_verifier
 from doubao_report import create_boss_report
 from pipeline_config import load_pipeline_config
 from scene_prompts import ROUTER_PROMPTS
@@ -69,6 +70,8 @@ NMS_THRESHOLD = 0.45
 FOCUS_MAX_OCCUPANCY = 0.35
 FOCUS_CONTEXT_FACTOR = 2.0
 ZOOM_LEVELS = ((0.55, 0.20), (0.34, 0.20))
+# 框验证器（boxVerifier.enabled）：为 None 时检测链路保持启用前的行为。
+_BOX_VERIFIER = None
 ROUTER_SQUIRREL_MARGIN = 0.06
 ROUTER_SQUIRREL_SCORE = 0.50
 ROUTER_WEAK_BIRD_DETECTION = 0.10
@@ -358,6 +361,8 @@ def load_runtime(config_path=CONFIG_PATH):
     model._text_overrides = text_overrides
     model._text_geometry = {"removePrincipalComponents": removed_components}
     focus_net = cv2.dnn.readNetFromONNX(np.fromfile(CROP_MODEL_PATH, dtype=np.uint8)) if CROP_MODEL_PATH.exists() else None
+    global _BOX_VERIFIER
+    _BOX_VERIFIER = load_box_verifier(config)
     logit_scale = float(head_data["logit_scale"]) if head_data else 1.0
     return torch, model, preprocess, head, logit_scale, classes, global_labels, common_names, global_text, focus_net
 
@@ -485,13 +490,33 @@ def count_distinct_detections(candidates, threshold=DETECTION_THRESHOLD):
     return len(kept)
 
 
+def _active_box_verifier():
+    """当前进程加载的框验证器；未启用或不可用时为 None。"""
+    return _BOX_VERIFIER
+
+
+def _verified_candidates(verifier, image, candidates):
+    """Drop candidate boxes the verifier judges to be "not a bird".
+
+    ``None`` verifier returns the same list object, so the detection flow is
+    unchanged when the verifier is disabled.
+    """
+    if verifier is None or not candidates:
+        return candidates
+    return verifier.filter(image, candidates)
+
+
 def detect_bird(image, focus_net):
     if focus_net is None:
         return None, 0, "model_unavailable"
 
+    verifier = _active_box_verifier()
+    if verifier is not None:
+        verifier.begin_frame()
     width, height = image.size
     passes = 1
-    full_candidates = infer_birds(image, focus_net)
+    full_candidates = _verified_candidates(
+        verifier, image, infer_birds(image, focus_net))
     full_best = primary_detection(full_candidates, width, height)
     if full_best and full_best["score"] >= FULL_FRAME_ACCEPT:
         return full_best, passes, "full", count_distinct_detections(full_candidates)
@@ -530,9 +555,11 @@ def detect_bird(image, focus_net):
         if any(candidate["score"] >= 0.15 for candidate in tiled):
             break
 
-    all_candidates = ([full_best] if full_best else []) + tiled
+    # ``full_best`` was verified above; only the tiled boxes are new.
+    verified_tiled = _verified_candidates(verifier, image, tiled)
+    all_candidates = ([full_best] if full_best else []) + verified_tiled
     best = primary_detection(all_candidates, width, height)
-    return (best, passes, "zoom_tiles" if best in tiled else "full" if best else "none",
+    return (best, passes, "zoom_tiles" if best in verified_tiled else "full" if best else "none",
             count_distinct_detections(all_candidates))
 
 
@@ -552,6 +579,9 @@ def create_focus_view(image, focus_net):
         "birdCount": bird_count,
         "multipleBirds": bird_count > 1,
     }
+    if _BOX_VERIFIER is not None:
+        # Only present when the verifier is loaded, so disabled results stay identical.
+        meta["boxVerifier"] = _BOX_VERIFIER.frame_stats()
     if not detection:
         meta["latencyMs"] = round((time.perf_counter() - started) * 1000)
         return None, meta
@@ -2806,6 +2836,11 @@ INTERMEDIATE_KEYS_ZH = {
     "focusReason": "是否裁剪的原因",
     "birdCount": "鸟的数量",
     "multipleBirds": "是否有多只鸟",
+    "boxVerifier": "框验证器",
+    "scored": "验证器打分的候选框数",
+    "rejected": "验证器拒绝的候选框数",
+    "unscored": "未送验证器的低分候选框数",
+    "error": "验证器出错的原因",
     "imageWidth": "图片宽度",
     "imageHeight": "图片高度",
     "clippedEdges": "鸟贴着画面边缘的边数",

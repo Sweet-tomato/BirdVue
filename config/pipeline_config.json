@@ -9,6 +9,14 @@
     "openClipPythonPath": "..",
     "cropModelFile": "../models/bird-crop-yolox-tiny.onnx"
   },
+  "boxVerifier": {
+    "enabled": false,
+    "checkpointFile": "../models/box-verifier/verifier_mlp.pt",
+    "rejectThreshold": 0.6,
+    "contextPadding": 0.15,
+    "maximumCandidatesPerPass": 8,
+    "note": "2026-12-20: bird/non-bird verifier for YOLOX candidate boxes (frozen ResNet18 + MLP, OOF AUC 0.9867 on 256 boxes / 131 events). When enabled, a candidate crop whose non-bird probability is >= rejectThreshold is dropped before the primary box is chosen, so model.detectionThreshold can stay low without letting perch/leaf boxes through. Disabled by default: deployment of this code alone changes nothing. If torch, torchvision or the checkpoint is unavailable the verifier stays off (detection unchanged). On the 2026-12-20 samples it still rejected true flight/partial-bird boxes (e.g. 427f4bdd), so retrain with those positives before enabling in production."
+  },
   "taxonomy": {
     "version": "AviList-v2025b"
   },
