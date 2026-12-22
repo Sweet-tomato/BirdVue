@@ -1,0 +1,6 @@
+id,truth_name,truth_decision,band,multi
+evt_0001,Padda oryzivora,species,high,no
+evt_0002,,unknown,mid,no
+evt_0003,,no_bird,low,no
+evt_0004,Psittacula krameri,species,low,yes
+evt_0005,Unknown Bird,unknown,high,no

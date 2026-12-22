@@ -1,0 +1,110 @@
+{
+  "_comment": "每个变体 = 一组声明式改写，作用在生产代码原样构建的请求上。A 是基线（不改任何内容），始终自动加入。name 只能用字母数字、下划线和连字符。",
+  "variants": [
+    {
+      "name": "B_structure",
+      "axis": "指令结构",
+      "ops": [
+        {"op": "replace_system_static", "file": "system_structured_zh.txt"}
+      ]
+    },
+    {
+      "name": "C_no_traits",
+      "axis": "候选描述",
+      "ops": [
+        {"op": "strip_traits"}
+      ]
+    },
+    {
+      "name": "D_trait_first",
+      "axis": "推理顺序",
+      "ops": [
+        {
+          "op": "user_prepend",
+          "text": "作答前，先在 review.notes 里用一句话列出你直接看到的 2 到 3 条判别特征（喙、眼周、冠羽、面部图纹、翼斑、尾形、体色），再据此选择候选。只写图像里确实可见的特征。"
+        }
+      ]
+    },
+    {
+      "name": "E_abstain_strict",
+      "axis": "弃选门槛",
+      "ops": [
+        {
+          "op": "append_system",
+          "text": "\n补充门槛（优先于前文）：喙、眼周裸皮/虹膜、面部或头部图纹三项中若有两项及以上不可观察，且没有其它物种特异特征能区分前二候选，必须 reject_all 并填 \"Unknown Bird\"，不得选择候选。"
+        }
+      ]
+    },
+    {
+      "name": "F_abstain_lenient",
+      "axis": "弃选门槛",
+      "ops": [
+        {
+          "op": "append_system",
+          "text": "\n补充说明（优先于前文）：只要鸟头可见且存在一个与全部可见特征都不冲突的候选，就选择该候选并给出真实置信度；不可观察的特征不构成冲突，不得作为拒选理由。"
+        }
+      ]
+    },
+    {
+      "name": "G_reasoning_low",
+      "axis": "解码参数",
+      "ops": [
+        {"op": "set_param", "reasoning": {"effort": "low"}}
+      ]
+    },
+    {
+      "name": "H_temp03",
+      "axis": "解码参数",
+      "stochastic": true,
+      "ops": [
+        {"op": "set_param", "temperature": 0.3}
+      ]
+    },
+    {
+      "name": "I_image_cheap",
+      "axis": "图片输入",
+      "ops": [
+        {"op": "image_detail", "apply_to": "first", "detail": "low"},
+        {"op": "max_images", "count": 3}
+      ]
+    },
+    {
+      "name": "J_slot_order",
+      "axis": "顺序偏差（诊断）",
+      "ops": [
+        {"op": "rotate_slots"}
+      ]
+    },
+    {
+      "name": "K_edge_partial",
+      "axis": "场景模块：边缘截断",
+      "when": "edge_partial",
+      "ops": [
+        {
+          "op": "append_system",
+          "text": "\n画面边缘截断的补充规则：本事件的鸟有一部分在画面之外。被画面边缘截掉的身体部位（尾、翅、腿或半个身体）属于不可观察，不等于该部位缺失，也不构成与任何候选的冲突。不得因为看不到完整的尾形、翼斑或腿部，就排除靠这些特征区分的候选。只依据画面内确实可见的部位判断：可见部分足以区分候选时正常选择；只有可见特征主动否定所有候选时才拒选。qualityScore 只按鸟头以及喙、眼周的可见程度评估，身体被画面边缘截断本身不降低 qualityScore。"
+        }
+      ]
+    },
+    {
+      "name": "L_backlit",
+      "axis": "场景模块：逆光（从严）",
+      "when": "backlit",
+      "ops": [
+        {"op": "append_system", "file": "module_backlit.txt"}
+      ]
+    },
+    {
+      "name": "M_backlit_tiebreak",
+      "axis": "场景模块：逆光（从宽）",
+      "when": "backlit",
+      "ops": [
+        {"op": "append_system", "file": "module_backlit.txt"},
+        {
+          "op": "append_system",
+          "text": "\n若形状线索不足以区分前二候选，仍按前文的决策策略，选择与全部可见线索都不冲突的最佳候选并给出真实置信度；不得用羽色深浅在候选之间做取舍。"
+        }
+      ]
+    }
+  ]
+}
